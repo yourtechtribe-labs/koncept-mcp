@@ -65,4 +65,40 @@ describe('koncepto init', () => {
     const after = await readFile(readmePath, 'utf-8')
     expect(after).toContain(customMark)
   })
+
+  // index.json records one path per concept and nothing in koncepto ever reads
+  // it back — every consumer calls indexConcepts() and re-indexes. Committing it
+  // therefore buys nothing and costs a diff on every verify; worse, it used to
+  // write the generating machine's home directory into the repo. `init` now says
+  // so in the one place guaranteed to be read: a .gitignore next to the file.
+  describe('the index is treated as the local cache it is', () => {
+    it('writes a .koncept/.gitignore that ignores index.json', async () => {
+      await runInit({ rootDir: tmp, positional: [], flags: {} })
+
+      const ignore = await readFile(join(tmp, '.koncept/.gitignore'), 'utf-8')
+      expect(ignore).toMatch(/^index\.json$/m)
+    })
+
+    it('does not tell the reader to commit the index', async () => {
+      await runInit({ rootDir: tmp, positional: [], flags: {} })
+
+      const readme = await readFile(join(tmp, '.koncept/README.md'), 'utf-8')
+      // The old text said: "The index is regenerated, but commit it so CI /
+      // agents have a fast lookup without re-indexing." No such lookup exists.
+      expect(readme).not.toMatch(/commit it/i)
+      // ...while the part that IS true must survive the edit.
+      expect(readme).toMatch(/concepts MUST be version-controlled/i)
+    })
+
+    it('leaves a hand-edited .gitignore alone on re-run', async () => {
+      await runInit({ rootDir: tmp, positional: [], flags: {} })
+      const ignorePath = join(tmp, '.koncept/.gitignore')
+      const fs = await import('node:fs/promises')
+      await fs.writeFile(ignorePath, 'index.json\nmy-own-entry\n')
+
+      await runInit({ rootDir: tmp, positional: [], flags: {} })
+
+      expect(await readFile(ignorePath, 'utf-8')).toContain('my-own-entry')
+    })
+  })
 })
