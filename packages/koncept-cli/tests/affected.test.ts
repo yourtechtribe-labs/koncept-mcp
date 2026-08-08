@@ -229,6 +229,84 @@ last_updated: 2026-05-03
       expect(stdout).toContain('sample') // the diff path actually matched the file
     })
 
+    // The case the suite above never covered: every test here inits the repo AT
+    // `tmp`, so `.koncept/` is always at the git root and the two path forms
+    // happen to coincide. Below the root they do not, and the failure is silent
+    // — `git diff --name-only` returns REPO-relative paths whatever its cwd,
+    // while participants are KONCEPT-ROOT-relative. Nothing matches, and the
+    // output is indistinguishable from a diff that genuinely touched no
+    // invariant. Measured before the fix on a real project: 0 invariants from
+    // `--from`, 8 from `--files` over the same commit.
+    describe('nested project (.koncept/ below the git root)', () => {
+      async function initNestedRepo(): Promise<string> {
+        const project = join(tmp, 'nested', 'project')
+        await mkdir(join(project, '.koncept/concepts'), { recursive: true })
+        await writeFile(join(project, 'src.ts'), '// fixture\n', 'utf-8')
+        await writeFile(
+          join(project, '.koncept/concepts/sample.yaml'),
+          `id: sample
+name: Sample
+type: data-flow
+description: Demo.
+source_of_truth:
+  file: src.ts
+participants:
+  - file: src.ts
+    role: writer
+    purpose: Demo.
+invariants:
+  - id: must-hold
+    description: Critical invariant.
+    severity: high
+created: 2026-05-03
+last_updated: 2026-05-03
+`,
+          'utf-8',
+        )
+        // Something outside the project, so the filter has real work to do.
+        await writeFile(join(tmp, 'unrelated.ts'), '// fixture\n', 'utf-8')
+        git(tmp, ['init', '-q'])
+        git(tmp, ['config', 'user.email', 't@t.co'])
+        git(tmp, ['config', 'user.name', 't'])
+        git(tmp, ['add', '-A'])
+        git(tmp, ['commit', '-q', '-m', 'base'])
+        return project
+      }
+
+      it('matches a participant when the project sits below the git root', async () => {
+        const project = await initNestedRepo()
+        await writeFile(join(project, 'src.ts'), '// changed\n', 'utf-8')
+        git(tmp, ['add', '-A'])
+        git(tmp, ['commit', '-q', '-m', 'edit src'])
+
+        const code = await runAffected({
+          rootDir: project,
+          positional: [],
+          flags: { from: 'HEAD~1' },
+        })
+        expect(stdout).toContain('sample')
+        expect(code).toBe(1)
+      })
+
+      it('ignores changes outside the project rather than calling them concept-less', async () => {
+        const project = await initNestedRepo()
+        await writeFile(join(tmp, 'unrelated.ts'), '// changed\n', 'utf-8')
+        git(tmp, ['add', '-A'])
+        git(tmp, ['commit', '-q', '-m', 'edit unrelated'])
+
+        const code = await runAffected({
+          rootDir: project,
+          positional: [],
+          flags: { from: 'HEAD~1' },
+        })
+        // A file that cannot possibly match a participant of THIS root is not
+        // this root's business; reporting it as "without any concept" is noise
+        // that makes a real miss harder to spot.
+        expect(stdout).not.toContain('unrelated.ts')
+        expect(code).toBe(0)
+      })
+    })
+
     it('passes when the touched high is acked via a commit trailer', async () => {
       await initRepoWithConcept()
       await writeFile(join(tmp, 'src.ts'), '// changed\n', 'utf-8')
