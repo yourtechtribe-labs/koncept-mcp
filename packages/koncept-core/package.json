@@ -29,7 +29,7 @@
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
-    "lint": "echo 'lint stub'",
+    "lint": "eslint src tests",
     "clean": "rm -rf dist"
   },
   "dependencies": {

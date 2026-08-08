@@ -1,0 +1,139 @@
+id: git-paths-are-translated-to-the-concept-frame
+name: Git's paths are translated into the concept's frame before matching
+type: data-flow
+status: active
+description: |
+  Two path frames meet in resolveChangedFiles(), and they only coincide at the
+  repo root:
+
+    git diff --name-only  -> relative to the REPO root, always, whatever cwd it
+                             is given.
+    concept participants  -> relative to the .koncept/ ROOT.
+
+  When .koncept/ sits at the repo root the two are the same string and matching
+  works by coincidence. One directory down they never match again.
+
+  This concept exists because that coincidence held for long enough to ship. The
+  bug it encodes (#53, fixed in #54) was not a wrong answer — it was a CLEAN
+  one: every changed file fell into the "without any concept" bucket and the
+  output was byte-identical to a diff that genuinely touched no invariant.
+  `review --from` shares the resolver and was wrong the same way.
+
+  That direction is why this is an invariant and not a comment. resolveChangedFiles()
+  is what a PR gate stands on, and a gate that cannot tell a real all-clear from
+  its own breakage approves by staying quiet — the more files the diff touches,
+  the more plausible the empty result looks.
+
+source_of_truth:
+  symbol: resolveChangedFiles
+  file: packages/koncept-cli/src/commands/git.ts
+
+participants:
+  - file: packages/koncept-cli/src/commands/git.ts
+    role: writer
+    purpose: >
+      Scopes the diff to the subtree, derives the prefix from git, and translates
+      the paths in toKonceptRelative(). The single place both commands go through.
+  - file: packages/koncept-cli/src/commands/affected.ts
+    role: reader
+    purpose: Matches the returned paths against participants; the reported gate.
+  - file: packages/koncept-cli/src/commands/review.ts
+    role: reader
+    purpose: Same resolver, same frame — it was broken by the same bug.
+  - file: packages/koncept-cli/tests/git.test.ts
+    role: tester
+    purpose: Unit-tests the translation, including the refusal branch.
+  - file: packages/koncept-cli/tests/affected.test.ts
+    role: tester
+    purpose: >
+      Exercises a project one level BELOW the git root. Every other git-path test
+      inits the repo at the fixture dir, where the two frames coincide — which is
+      exactly why the bug survived.
+
+invariants:
+  - id: translation-happens-in-one-place
+    description: >
+      Repo-relative paths are converted in toKonceptRelative() inside git.ts, not
+      at each call site. Two callers translating independently is how one of them
+      silently stops.
+    severity: high
+    check:
+      kind: symbol_present
+      over: { role: writer }
+      pattern: toKonceptRelative
+
+  - id: the-prefix-is-derived-not-configured
+    description: >
+      The koncept root's offset comes from `git rev-parse --show-prefix`, never
+      from config or a constant. Derived means a project later lifted into its own
+      repo keeps working unchanged — the prefix simply becomes ''.
+    severity: high
+    check:
+      kind: symbol_present
+      over: { role: writer }
+      # The ARGUMENT VECTOR, not the bare flag name. A pattern of "--show-prefix"
+      # alone was watched surviving its mutation: the module docstring explains
+      # the derivation and contains the flag, so the check passed on the prose
+      # after the call had been changed. An invariant satisfied by its own
+      # documentation is worse than none — it reports coverage it does not have.
+      pattern: "'rev-parse',\\s*'--show-prefix'"
+
+  - id: the-diff-is-scoped-to-the-subtree
+    description: >
+      `git diff` is asked for this subtree (`-- .`) so the rest of the repo stays
+      out of a report about THIS koncept root. Without it, unrelated files pad the
+      "without any concept" list and make a real miss harder to see.
+    severity: high
+    check:
+      kind: implication
+      over: { role: writer }
+      if: "--name-only"
+      then: "'--', '\\.'"
+
+  - id: a-path-outside-the-prefix-is-refused
+    description: >
+      A path that does not start with the prefix is an error, not something to
+      pass through or drop. `-- .` should make it unreachable, so encountering one
+      means the assumption this module rests on has broken — and a plausible
+      answer built on a broken premise is the failure, not a recovery from it.
+    severity: high
+    check:
+      kind: symbol_present
+      over: { role: writer }
+      pattern: outside the koncept root
+
+  - id: the-nested-case-stays-under-test
+    description: >
+      A test must keep exercising a koncept root BELOW the git root. The suite was
+      green throughout the bug because every git-path fixture put .koncept/ at the
+      root, where the two frames are the same string.
+    severity: high
+    check:
+      kind: symbol_present
+      over: { role: tester }
+      pattern: toKonceptRelative|below the git root
+
+risks_if_broken:
+  - >-
+    `affected --from` and `review --from` return a clean result having matched
+    nothing, indistinguishable from a genuine all-clear, in every project whose
+    .koncept/ is not at the git root.
+  - The prefix becomes configuration, and a project that moves reports a false
+    all-clear until somebody notices and edits a file.
+
+related_concepts:
+  - monorepo-shape
+  - filesystem-storage
+
+tags:
+  - koncepto
+  - cli
+  - paths
+  - source-of-truth
+
+created: 2026-08-08
+last_updated: 2026-08-08
+captured_by: claude-code/issue-53
+references:
+  - https://github.com/yourtechtribe-labs/koncept-mcp/issues/53
+  - https://github.com/yourtechtribe-labs/koncept-mcp/pull/54
