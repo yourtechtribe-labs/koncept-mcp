@@ -7,7 +7,10 @@ import {
 import { KEBAB_ID_REGEX } from '../tools/_shared.js'
 import type { ToolContext } from '../tools/index.js'
 
-export interface ResourceContext extends ToolContext {}
+// An alias rather than an empty extending interface: it says the same thing
+// (resources take the tool context) without claiming a distinct shape it does
+// not have. Turn it back into an interface the day it gains a member.
+export type ResourceContext = ToolContext
 
 const LIST_URI = 'koncept://concepts'
 const TEMPLATE_URI = 'koncept://concept/{id}'

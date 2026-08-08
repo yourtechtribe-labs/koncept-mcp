@@ -134,7 +134,12 @@ async function reviewOne(
     raw = await opts.llm(prompt)
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
-    throw new Error(`review failed for ${inv.concept_id}:${inv.invariant_id}: ${detail}`)
+    // `cause` keeps the original error reachable. The message alone loses the
+    // stack, and this wraps an LLM call — the failures worth diagnosing here
+    // are network and API-shape ones, which is exactly what the stack shows.
+    throw new Error(`review failed for ${inv.concept_id}:${inv.invariant_id}: ${detail}`, {
+      cause: err,
+    })
   }
   const { verdict, rationale } = parseVerdict(raw)
   return {

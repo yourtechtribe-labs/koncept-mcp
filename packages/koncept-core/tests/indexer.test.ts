@@ -137,3 +137,77 @@ describe('writeIndex', () => {
     expect(parsed[0].id).toBe('a-concept')
   })
 })
+
+describe('the written index is portable', () => {
+  // index.json used to record `file` as an ABSOLUTE path, so every entry carried
+  // the home directory of whoever generated it — harmless until somebody
+  // committed the file, which the generated README told them to do.
+  //
+  // The fix belongs at the disk boundary, not in indexConcepts(): in memory,
+  // `file` is the handle koncept_get / koncept_for_file /
+  // koncept_invariants_at_scope hand to parseConceptFile(). A first attempt
+  // relativised it at index time and silently emptied all three tools.
+  async function writtenIndex(): Promise<Array<{ file: string }>> {
+    const result = await indexConcepts(tmpRoot)
+    await writeIndex(tmpRoot, result.entries)
+    const fs = await import('node:fs/promises')
+    return JSON.parse(await fs.readFile(join(tmpRoot, '.koncept', 'index.json'), 'utf-8'))
+  }
+
+  it('records the concept file relative to the root, not absolutely', async () => {
+    await writeFile(
+      join(tmpRoot, '.koncept', 'concepts', 'a.yaml'),
+      yamlConcept({ id: 'a-concept' }),
+    )
+    expect((await writtenIndex())[0].file).toBe('.koncept/concepts/a.yaml')
+  })
+
+  it('leaks no part of the absolute root into the file on disk', async () => {
+    // The assertion above pins the exact string; this one is the general claim,
+    // and it is the one that would still catch a NEW absolute field being added.
+    await writeFile(
+      join(tmpRoot, '.koncept', 'concepts', 'b.yaml'),
+      yamlConcept({ id: 'b-concept', participantFile: 'dummy.ts' }),
+    )
+    await writeFile(join(tmpRoot, 'dummy.ts'), '// fixture\n')
+
+    const serialized = JSON.stringify(await writtenIndex())
+    expect(serialized).not.toContain(tmpRoot.split('\\').join('/'))
+    expect(serialized).not.toContain(tmpRoot)
+  })
+
+  it('relativises even when glob returns the Windows long-path prefix', async () => {
+    // The order of normalizeForward and relative is load-bearing and nothing
+    // above proves it: mkdtemp gives short paths, so the `\\?\` prefix never
+    // appears and both orders pass. Past ~260 chars glob emits it, win32 reads
+    // `//?/C:/...` as a UNC path, and relative() finds no common base with a
+    // `C:\...` root — so it returns the whole absolute path instead of failing,
+    // and a late normalizeForward turns that into something that looks perfectly
+    // ordinary. Measured: at a 238-char root the prefix appears.
+    let deep = tmpRoot
+    while (deep.length < 225) deep = join(deep, 'dddddddddddddddddddd')
+    await mkdir(join(deep, '.koncept', 'concepts'), { recursive: true })
+    await writeFile(join(deep, '.koncept', 'concepts', 'd.yaml'), yamlConcept({ id: 'd-concept' }))
+
+    const result = await indexConcepts(deep)
+    await writeIndex(deep, result.entries)
+    const fs = await import('node:fs/promises')
+    const written = JSON.parse(
+      await fs.readFile(join(deep, '.koncept', 'index.json'), 'utf-8'),
+    ) as Array<{ file: string }>
+
+    expect(written[0].file).toBe('.koncept/concepts/d.yaml')
+  })
+
+  it('keeps the in-memory entry absolute, because the MCP tools reopen it', async () => {
+    // The other half of the contract, and the one the first attempt broke.
+    await writeFile(
+      join(tmpRoot, '.koncept', 'concepts', 'c.yaml'),
+      yamlConcept({ id: 'c-concept' }),
+    )
+    const result = await indexConcepts(tmpRoot)
+
+    const fs = await import('node:fs/promises')
+    await expect(fs.readFile(result.entries[0].file, 'utf-8')).resolves.toContain('c-concept')
+  })
+})

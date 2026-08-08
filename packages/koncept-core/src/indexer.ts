@@ -11,7 +11,7 @@
 
 import { glob } from 'glob'
 import { stat, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { parseConceptFile, type ParseError } from './parser.js'
 import { resolveRelative, normalizeForward } from './paths.js'
 import type { Concept, IndexEntry } from './schema.js'
@@ -131,6 +131,14 @@ export async function indexConcepts(rootDir: string): Promise<IndexResult> {
         participants_paths: concept.participants.map((p) => normalizeForward(p.file)),
         tags: concept.tags,
         glossary_terms: concept.glossary_terms,
+        // ABSOLUTE, deliberately. In-memory consumers use this as a handle to
+        // reopen the file — koncept_get, koncept_for_file and
+        // koncept_invariants_at_scope all pass it straight to parseConceptFile(),
+        // which resolves against the process cwd rather than rootDir.
+        //
+        // The serialized form is a different question with a different answer:
+        // writeIndex() relativises on the way to disk. Making it relative HERE
+        // silently emptied all three MCP tools (their tests caught it).
         file: normalizeForward(filePath),
       })
     }),
@@ -141,10 +149,26 @@ export async function indexConcepts(rootDir: string): Promise<IndexResult> {
 
 /**
  * Persist the index to `.koncept/index.json` (gitignored cache).
+ *
+ * `file` is relativised on the way out. In memory it is an absolute handle the
+ * MCP tools reopen; on disk an absolute path records the home directory of
+ * whoever ran `verify` — meaningless on any other machine, and a username
+ * written into a file the generated README used to advise committing.
+ *
+ * `e.file` arrives already normalized by indexConcepts(), which matters more than
+ * it looks: on Windows glob can return the `\\?\` long-path prefix past ~260
+ * chars, win32 reads `//?/C:/...` as a UNC path, and `relative()` then finds no
+ * common base with a `C:\...` root — so it hands back the whole absolute path
+ * instead of failing, which after a late normalizeForward looks like a perfectly
+ * ordinary result. Stripping the prefix upstream is what stops that here.
  */
 export async function writeIndex(rootDir: string, entries: IndexEntry[]): Promise<void> {
   const path = join(rootDir, INDEX_FILENAME)
-  await writeFile(path, JSON.stringify(entries, null, 2) + '\n', 'utf-8')
+  const portable = entries.map((e) => ({
+    ...e,
+    file: normalizeForward(relative(rootDir, e.file)),
+  }))
+  await writeFile(path, JSON.stringify(portable, null, 2) + '\n', 'utf-8')
 }
 
 /**
