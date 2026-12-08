@@ -13,33 +13,74 @@ export const DEFAULT_MODEL = 'claude-sonnet-4-6'
 
 interface MessagesResponse {
   content?: Array<{ type?: string; text?: string }>
+  usage?: { input_tokens?: number; output_tokens?: number }
 }
+
+/** Extra Messages API body fields (e.g. `output_config`), merged as-is. */
+type ExtraBody = Record<string, unknown>
 
 export function makeAnthropicLlm(
   apiKey: string,
   model: string,
 ): (prompt: string) => Promise<string> {
   return async (prompt: string): Promise<string> => {
-    const res = await postWithRetry(apiKey, model, prompt)
-    const json = (await res.json()) as MessagesResponse
-    const text = json.content?.find((b) => b.type === 'text')?.text
-    if (typeof text !== 'string') {
-      throw new Error('Anthropic response had no text content block')
-    }
-    return text
+    const res = await postWithRetry(apiKey, model, prompt, {})
+    return textOf((await res.json()) as MessagesResponse)
   }
+}
+
+export interface JudgeReply {
+  text: string
+  /** From the API's own `usage` (measured, not estimated). */
+  usage: { input_tokens: number; output_tokens: number }
+  /** Wall time of the request, retries included. */
+  latency_ms: number
+}
+
+/**
+ * Like makeAnthropicLlm, but asks for structured output against `schema`
+ * (`output_config.format`, json_schema) and returns usage + latency, so a
+ * judge can be measured per call. `apiKey` is a thunk read on the first call:
+ * a run whose verdicts are all cached never needs a key.
+ */
+export function makeAnthropicJudge(
+  apiKey: () => string,
+  model: string,
+  schema: Readonly<Record<string, unknown>>,
+): (prompt: string) => Promise<JudgeReply> {
+  const extra: ExtraBody = { output_config: { format: { type: 'json_schema', schema } } }
+  return async (prompt: string): Promise<JudgeReply> => {
+    const started = performance.now()
+    const res = await postWithRetry(apiKey(), model, prompt, extra)
+    const json = (await res.json()) as MessagesResponse
+    const latency_ms = Math.round(performance.now() - started)
+    const usage = {
+      input_tokens: json.usage?.input_tokens ?? 0,
+      output_tokens: json.usage?.output_tokens ?? 0,
+    }
+    return { text: textOf(json), usage, latency_ms }
+  }
+}
+
+function textOf(json: MessagesResponse): string {
+  const text = json.content?.find((b) => b.type === 'text')?.text
+  if (typeof text !== 'string') {
+    throw new Error('Anthropic response had no text content block')
+  }
+  return text
 }
 
 async function postWithRetry(
   apiKey: string,
   model: string,
   prompt: string,
+  extra: ExtraBody,
 ): Promise<Response> {
   let lastError = ''
   for (let attempt = 0; attempt < 2; attempt++) {
     let res: Response
     try {
-      res = await post(apiKey, model, prompt)
+      res = await post(apiKey, model, prompt, extra)
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err) // network → retry
       continue
@@ -53,7 +94,7 @@ async function postWithRetry(
   throw new Error(lastError || 'Anthropic API request failed')
 }
 
-function post(apiKey: string, model: string, prompt: string): Promise<Response> {
+function post(apiKey: string, model: string, prompt: string, extra: ExtraBody): Promise<Response> {
   return fetch(ENDPOINT, {
     method: 'POST',
     headers: {
@@ -65,6 +106,7 @@ function post(apiKey: string, model: string, prompt: string): Promise<Response> 
       model,
       max_tokens: MAX_TOKENS,
       messages: [{ role: 'user', content: prompt }],
+      ...extra,
     }),
   })
 }

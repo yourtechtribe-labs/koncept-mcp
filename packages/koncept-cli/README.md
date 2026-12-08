@@ -63,6 +63,17 @@ npx koncepto affected --from HEAD~5 --json
 npx koncepto affected --files=src/auth.ts,src/db.ts
 ```
 
+#### `--for-task <text|@file>`: only the invariants that apply to the change
+
+A file can take part in a concept whose invariants have nothing to do with the change you are about to make, and an agent that reads an unrelated rule as a constraint may refuse the fix ([#58](https://github.com/yourtechtribe-labs/koncept-mcp/issues/58)). With `--for-task`, the candidates are still found by file; then an LLM judges, one invariant at a time, whether it constrains the described task, quoting the invariant and the task. The CLI checks both quotes are literal substrings (whitespace-normalized): a verdict whose quotes do not check out, an `unsure`, or a `no` is left out, and each is counted apart.
+
+```bash
+npx koncepto affected --files=src/shipments.ts --for-task "Archive a refunded order"
+npx koncepto affected --for-task @task.md --json   # also lists the dropped ones, counters and token usage
+```
+
+Output is one line per surviving invariant with its concept id. Verdicts are frozen in an append-only ledger, `.koncept/cache/for-task.jsonl` (ignored by git through its own `.gitignore`), keyed by model + prompt: a re-run with the same task decides nothing again and needs no key. `ANTHROPIC_API_KEY` is only required when a verdict is missing; `--model <id>` picks the judge. Exits `1` when a surviving invariant is `high`, `0` otherwise, `2` on failure. Not combinable with `--require-ack`.
+
 ## Companion package
 
 Pair this CLI with [`@yourtechtribe-labs/koncept-mcp-server`](https://www.npmjs.com/package/@yourtechtribe-labs/koncept-mcp-server) to expose your concept graph to AI coding agents (Claude Code, Cursor, etc.) over MCP.

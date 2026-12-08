@@ -5,6 +5,8 @@ import {
 } from '@yourtechtribe-labs/koncept-core'
 import type { CommandContext } from '../index.js'
 import { gatherAcks } from './acks.js'
+import { DEFAULT_MODEL } from './anthropic-client.js'
+import { resolveTaskText, runForTask } from './for-task.js'
 import { resolveChangedFiles } from './git.js'
 
 export interface AffectedOptions {
@@ -23,6 +25,7 @@ export async function runAffected(ctx: CommandContext): Promise<number> {
     process.stderr.write(`koncepto affected: ${filesResult.error}\n`)
     return 2
   }
+  if ('for-task' in ctx.flags) return runAffectedForTask(ctx, opts, filesResult.files)
 
   let acks: ReadonlySet<string> | undefined
   if (opts.requireAck) {
@@ -57,6 +60,34 @@ export async function runAffected(ctx: CommandContext): Promise<number> {
   }
 
   return exitCodeFor(report, opts.requireAck)
+}
+
+/** `--for-task` (#58): same candidates, then only the invariants the task touches. */
+async function runAffectedForTask(
+  ctx: CommandContext,
+  opts: AffectedOptions,
+  files: string[],
+): Promise<number> {
+  if (opts.requireAck) {
+    process.stderr.write('koncepto affected: --for-task cannot be combined with --require-ack\n')
+    return 2
+  }
+  const task = resolveTaskText(ctx.flags['for-task'], opts.rootDir)
+  if (!task.ok) {
+    process.stderr.write(`koncepto affected: ${task.error}\n`)
+    return 2
+  }
+  const loaded = await loadConcepts(opts.rootDir)
+  for (const e of loaded.parseErrors) {
+    process.stderr.write(`koncepto affected: warning: parse error in ${e.filePath}: ${e.message}\n`)
+  }
+  const model = typeof ctx.flags.model === 'string' ? ctx.flags.model : DEFAULT_MODEL
+  return runForTask(computeAffected(loaded.concepts, files), {
+    rootDir: opts.rootDir,
+    taskText: task.text,
+    model,
+    json: opts.json,
+  })
 }
 
 function parseOptions(ctx: CommandContext): AffectedOptions {

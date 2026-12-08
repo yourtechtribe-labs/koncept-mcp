@@ -29,6 +29,10 @@ Usage:
        [--files=a,b,c] [--json]
        [--require-ack]                     (exit 3 if an advisory high invariant is unacked)
        [--ack=c:i,c2:i2]                   (acknowledge invariants; supplements commit trailers)
+       [--for-task <text|@file>]           (only the invariants that apply to this task: an
+                                           LLM judges each, quotes verified, verdicts cached in
+                                           .koncept/cache/; ANTHROPIC_API_KEY on a cache miss)
+       [--model <id>]                      (judge model for --for-task)
   koncepto check                      Execute invariant.check payloads (grep + command)
        [--id <concept-id>]                 (filter to one concept)
        [--json]                            (machine-readable output)
