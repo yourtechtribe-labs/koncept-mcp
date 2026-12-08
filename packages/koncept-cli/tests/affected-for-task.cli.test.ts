@@ -1,0 +1,240 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { runAffected } from '../src/commands/affected.js'
+
+const TASK = 'Archive a fully refunded order instead of keeping it in the active list.'
+const APPLIES = {
+  applies: 'yes',
+  invariant_quote: 'never merged into the next shipment',
+  task_quote: 'fully refunded order',
+  reason: 'The fix decides where a refunded order goes.',
+}
+const FOREIGN = {
+  applies: 'no',
+  invariant_quote: 'sorted by date',
+  task_quote: 'Archive',
+  reason: 'Ordering is not what the task changes.',
+}
+
+describe('koncepto affected --for-task', () => {
+  let tmp: string
+  let stdout: string
+  let stderr: string
+  let bodies: Array<Record<string, unknown>>
+  let outSpy: ReturnType<typeof vi.spyOn>
+  let errSpy: ReturnType<typeof vi.spyOn>
+
+  /** Anthropic-shaped reply chosen by what the prompt contains. */
+  function stubJudge(byNeedle: Record<string, unknown> | { throw: true }): void {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        if ('throw' in byNeedle) throw new Error('network down')
+        const body = JSON.parse(init.body) as Record<string, unknown>
+        bodies.push(body)
+        const prompt = (body.messages as Array<{ content: string }>)[0].content
+        const hit = Object.entries(byNeedle).find(([needle]) => prompt.includes(needle))
+        const text = JSON.stringify(hit ? hit[1] : FOREIGN)
+        const usage = { input_tokens: 300, output_tokens: 40 }
+        return new Response(JSON.stringify({ content: [{ type: 'text', text }], usage }), {
+          status: 200,
+        })
+      }),
+    )
+  }
+
+  async function writeConcept(severity: 'high' | 'low' = 'high'): Promise<void> {
+    await writeFile(join(tmp, 'shipments.ts'), '// fixture\n', 'utf-8')
+    await writeFile(
+      join(tmp, '.koncept/concepts/order-shipments.yaml'),
+      `id: order-shipments
+name: Order shipments
+type: data-flow
+description: Demo.
+source_of_truth:
+  file: shipments.ts
+invariants:
+  - id: cancelled-apart
+    description: Cancelled orders are listed separately, never merged into the next shipment.
+    severity: ${severity}
+  - id: shipments-sorted
+    description: Shipments are sorted by date.
+    severity: ${severity}
+created: 2026-05-03
+last_updated: 2026-05-03
+`,
+      'utf-8',
+    )
+  }
+
+  function run(flags: Record<string, string | boolean>): Promise<number> {
+    return runAffected({ rootDir: tmp, positional: [], flags: { files: 'shipments.ts', ...flags } })
+  }
+
+  beforeEach(async () => {
+    tmp = await mkdtemp(join(tmpdir(), 'koncepto-for-task-'))
+    await mkdir(join(tmp, '.koncept/concepts'), { recursive: true })
+    stdout = ''
+    stderr = ''
+    bodies = []
+    process.env.ANTHROPIC_API_KEY = 'sk-test'
+    outSpy = vi.spyOn(process.stdout, 'write').mockImplementation((c) => {
+      stdout += typeof c === 'string' ? c : c.toString()
+      return true
+    })
+    errSpy = vi.spyOn(process.stderr, 'write').mockImplementation((c) => {
+      stderr += typeof c === 'string' ? c : c.toString()
+      return true
+    })
+  })
+
+  afterEach(async () => {
+    outSpy.mockRestore()
+    errSpy.mockRestore()
+    vi.unstubAllGlobals()
+    delete process.env.ANTHROPIC_API_KEY
+    await rm(tmp, { recursive: true, force: true })
+  })
+
+  it('shows only the invariant that applies, one line with the concept id', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': APPLIES })
+    const code = await run({ 'for-task': TASK })
+    expect(code).toBe(1)
+    expect(stdout).toContain('1 of 2 invariant(s) apply to the task')
+    expect(stdout).toContain('order-shipments / cancelled-apart [high]: Cancelled orders are listed')
+    expect(stdout).not.toContain('shipments-sorted')
+  })
+
+  it('asks for structured output and reads the measured usage', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK, json: true })
+    const format = (bodies[0].output_config as { format: { type: string } }).format
+    expect(format.type).toBe('json_schema')
+    const out = JSON.parse(stdout)
+    expect(out.usage).toMatchObject({ calls: 2, input_tokens: 600, output_tokens: 80 })
+    expect(out.dropped[0]).toMatchObject({ invariant_id: 'shipments-sorted', outcome: 'not_applicable' })
+    expect(out.counters).toMatchObject({ candidates: 2, kept: 1, not_applicable: 1 })
+  })
+
+  it('exits 0 when nothing that survives is high', async () => {
+    await writeConcept()
+    stubJudge({})
+    expect(await run({ 'for-task': TASK })).toBe(0)
+    expect(stdout).toContain('0 of 2 invariant(s) apply to the task')
+  })
+
+  it('drops a yes whose quote is not in the task', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': { ...APPLIES, task_quote: 'keep every order active' } })
+    await run({ 'for-task': TASK, json: true })
+    const out = JSON.parse(stdout)
+    expect(out.kept).toHaveLength(0)
+    expect(out.counters.unverified).toBe(1)
+  })
+
+  it('reads the task text from @file', async () => {
+    await writeConcept()
+    await writeFile(join(tmp, 'task.md'), TASK, 'utf-8')
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': '@task.md' })
+    expect(stdout).toContain('1 of 2 invariant(s)')
+  })
+
+  it('a second run decides nothing again and needs no API key', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK })
+    expect(bodies).toHaveLength(2)
+    delete process.env.ANTHROPIC_API_KEY
+    stdout = ''
+    const code = await run({ 'for-task': TASK })
+    expect(bodies).toHaveLength(2)
+    expect(code).toBe(1)
+    expect(stdout).toContain('order-shipments / cancelled-apart')
+  })
+
+  it('appends verdicts to a ledger the repo ignores', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK })
+    const lines = (await readFile(join(tmp, '.koncept/cache/for-task.jsonl'), 'utf-8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l))
+    expect(lines).toHaveLength(2)
+    expect(lines[0]).toMatchObject({ concept_id: 'order-shipments', usage: { input_tokens: 300 } })
+    expect(typeof lines[0].latency_ms).toBe('number')
+    expect(existsSync(join(tmp, '.koncept/cache/.gitignore'))).toBe(true)
+  })
+
+  it('exits 2 without listing anything when the judge fails', async () => {
+    await writeConcept()
+    stubJudge({ throw: true })
+    expect(await run({ 'for-task': TASK })).toBe(2)
+    expect(stderr).toContain('order-shipments:')
+    expect(stdout).toBe('')
+  })
+
+  it('keeps the verdicts already paid for when the judge fails half way', async () => {
+    await writeConcept()
+    // The second invariant's call fails every time (the client retries once).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: { body: string }) => {
+        if (init.body.includes('Shipments are sorted')) throw new Error('network down')
+        bodies.push(JSON.parse(init.body) as Record<string, unknown>)
+        const text = JSON.stringify(FOREIGN)
+        const usage = { input_tokens: 300, output_tokens: 40 }
+        return new Response(JSON.stringify({ content: [{ type: 'text', text }], usage }), {
+          status: 200,
+        })
+      }),
+    )
+    expect(await run({ 'for-task': TASK })).toBe(2)
+    const ledger = await readFile(join(tmp, '.koncept/cache/for-task.jsonl'), 'utf-8')
+    expect(ledger.trim().split('\n')).toHaveLength(1)
+    bodies = []
+    stubJudge({})
+    expect(await run({ 'for-task': TASK })).toBe(0)
+    expect(bodies).toHaveLength(1)
+  })
+
+  it('exits 2 when a judge call is needed and there is no API key', async () => {
+    await writeConcept()
+    delete process.env.ANTHROPIC_API_KEY
+    stubJudge({})
+    expect(await run({ 'for-task': TASK })).toBe(2)
+    expect(stderr).toContain('ANTHROPIC_API_KEY')
+  })
+
+  it('exits 2 on a missing or empty task text', async () => {
+    await writeConcept()
+    expect(await run({ 'for-task': true })).toBe(2)
+    expect(await run({ 'for-task': '   ' })).toBe(2)
+    expect(stderr).toContain('--for-task')
+  })
+
+  it('refuses --require-ack together with --for-task', async () => {
+    await writeConcept()
+    expect(await run({ 'for-task': TASK, 'require-ack': true })).toBe(2)
+  })
+
+  it('needs no key and makes no call when no file has a concept', async () => {
+    await writeConcept()
+    delete process.env.ANTHROPIC_API_KEY
+    stubJudge({})
+    await writeFile(join(tmp, 'other.ts'), '//\n', 'utf-8')
+    const code = await runAffected({
+      rootDir: tmp,
+      positional: [],
+      flags: { files: 'other.ts', 'for-task': TASK },
+    })
+    expect(code).toBe(0)
+    expect(bodies).toHaveLength(0)
+  })
+})

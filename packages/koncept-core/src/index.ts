@@ -112,3 +112,23 @@ export type {
   LintFinding,
   NamingVerdict,
 } from './lint-naming.js'
+
+// affected --for-task (#58 — keep only the invariants a task touches; judge injected)
+export {
+  TASK_VERDICT_SCHEMA,
+  asVerdict,
+  classifyVerdict,
+  normalizeSpaces,
+  parseTaskVerdict,
+  quoteIn,
+} from './for-task-verdict.js'
+export type { Applies, Classification, ForTaskOutcome, TaskVerdict } from './for-task-verdict.js'
+export { FOR_TASK_PROMPT_VERSION, buildForTaskPrompt, filterForTask } from './for-task.js'
+export type {
+  ForTaskCounters,
+  ForTaskOptions,
+  ForTaskResult,
+  FreshVerdict,
+  JudgeCall,
+  JudgedInvariant,
+} from './for-task.js'
