@@ -14,9 +14,13 @@ import type { ForTaskResult } from '@yourtechtribe-labs/koncept-core'
 export const FOR_TASK_CHECK_HEADING =
   'After your change, check that these still hold (they are not a reason to skip the change):'
 
-/** Empty string when nothing survives: no heading, so a hook injects nothing. */
+/**
+ * Empty string when nothing survives: no heading, so a hook injects nothing.
+ * One line per invariant: a multi-line YAML description is joined on spaces.
+ */
 export function renderForTaskCheck(kept: ForTaskResult['kept']): string {
   if (kept.length === 0) return ''
-  const lines = kept.map((k) => `- ${k.concept_id} / ${k.invariant_id}: ${k.description}`)
+  const oneLine = (s: string): string => s.trim().replace(/\s+/g, ' ')
+  const lines = kept.map((k) => `- ${k.concept_id} / ${k.invariant_id}: ${oneLine(k.description)}`)
   return [FOR_TASK_CHECK_HEADING, ...lines].join('\n') + '\n'
 }

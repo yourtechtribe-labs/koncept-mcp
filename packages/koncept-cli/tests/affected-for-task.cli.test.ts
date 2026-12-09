@@ -112,6 +112,25 @@ last_updated: 2026-05-03
     expect(stderr).toContain('1 of 2 invariant(s) apply to the task')
   })
 
+  it('keeps a multi-line description on its one line', async () => {
+    await writeConcept()
+    const yaml = join(tmp, '.koncept/concepts/order-shipments.yaml')
+    const text = await readFile(yaml, 'utf-8')
+    await writeFile(
+      yaml,
+      text.replace(
+        'description: Cancelled orders are listed separately, never merged into the next shipment.',
+        'description: |\n      Cancelled orders are listed separately,\n      never merged into the next shipment.',
+      ),
+      'utf-8',
+    )
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK })
+    expect(stdout.split('\n')[1]).toBe(
+      '- order-shipments / cancelled-apart: Cancelled orders are listed separately, never merged into the next shipment.',
+    )
+  })
+
   it('prints nothing at all when no invariant survives, so a hook injects nothing', async () => {
     await writeConcept()
     stubJudge({})
