@@ -99,14 +99,67 @@ last_updated: 2026-05-03
     await rm(tmp, { recursive: true, force: true })
   })
 
-  it('shows only the invariant that applies, one line with the concept id', async () => {
+  it('shows what survives as a check to run after the change, not as a rule', async () => {
     await writeConcept()
     stubJudge({ 'Cancelled orders': APPLIES })
     const code = await run({ 'for-task': TASK })
     expect(code).toBe(1)
-    expect(stdout).toContain('1 of 2 invariant(s) apply to the task')
-    expect(stdout).toContain('order-shipments / cancelled-apart [high]: Cancelled orders are listed')
-    expect(stdout).not.toContain('shipments-sorted')
+    // Handwritten on purpose: this is the text a hook puts in front of an agent.
+    expect(stdout).toBe(
+      'After your change, check that these still hold (they are not a reason to skip the change):\n' +
+        '- order-shipments / cancelled-apart: Cancelled orders are listed separately, never merged into the next shipment.\n',
+    )
+    expect(stderr).toContain('1 of 2 invariant(s) apply to the task')
+  })
+
+  it('keeps a multi-line description on its one line', async () => {
+    await writeConcept()
+    const yaml = join(tmp, '.koncept/concepts/order-shipments.yaml')
+    const text = await readFile(yaml, 'utf-8')
+    await writeFile(
+      yaml,
+      text.replace(
+        'description: Cancelled orders are listed separately, never merged into the next shipment.',
+        'description: |\n      Cancelled orders are listed separately,\n      never merged into the next shipment.',
+      ),
+      'utf-8',
+    )
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK })
+    expect(stdout.split('\n')[1]).toBe(
+      '- order-shipments / cancelled-apart: Cancelled orders are listed separately, never merged into the next shipment.',
+    )
+  })
+
+  it('prints nothing at all when no invariant survives, so a hook injects nothing', async () => {
+    await writeConcept()
+    stubJudge({})
+    expect(await run({ 'for-task': TASK })).toBe(0)
+    expect(stdout).toBe('')
+    expect(stderr).toContain('0 of 2 invariant(s) apply to the task')
+  })
+
+  it('judges with claude-sonnet-5-5 unless --model says otherwise', async () => {
+    await writeConcept()
+    stubJudge({})
+    await run({ 'for-task': TASK })
+    expect(bodies[0].model).toBe('claude-sonnet-5-5')
+  })
+
+  it('keeps the --json shape', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK, json: true })
+    expect(Object.keys(JSON.parse(stdout))).toEqual([
+      'changed_files',
+      'task_sha256',
+      'model',
+      'prompt_version',
+      'kept',
+      'dropped',
+      'counters',
+      'usage',
+    ])
   })
 
   it('asks for structured output and reads the measured usage', async () => {
@@ -125,7 +178,6 @@ last_updated: 2026-05-03
     await writeConcept()
     stubJudge({})
     expect(await run({ 'for-task': TASK })).toBe(0)
-    expect(stdout).toContain('0 of 2 invariant(s) apply to the task')
   })
 
   it('drops a yes whose quote is not in the task', async () => {
@@ -142,7 +194,7 @@ last_updated: 2026-05-03
     await writeFile(join(tmp, 'task.md'), TASK, 'utf-8')
     stubJudge({ 'Cancelled orders': APPLIES })
     await run({ 'for-task': '@task.md' })
-    expect(stdout).toContain('1 of 2 invariant(s)')
+    expect(stdout).toContain('- order-shipments / cancelled-apart:')
   })
 
   it('a second run decides nothing again and needs no API key', async () => {

@@ -9,7 +9,13 @@ const ENDPOINT = 'https://api.anthropic.com/v1/messages'
 const ANTHROPIC_VERSION = '2023-06-01'
 const MAX_TOKENS = 1024
 
-export const DEFAULT_MODEL = 'claude-sonnet-4-6'
+/**
+ * Default judge for review, lint-naming and affected --for-task. Checked against
+ * platform.claude.com/docs/en/about-claude/models/overview (2026-12-09): Sonnet
+ * 5.5 is active (latest). Its adaptive thinking is on by default and counts
+ * against MAX_TOKENS; measured on --for-task, at most 161 output tokens a call.
+ */
+export const DEFAULT_MODEL = 'claude-sonnet-5-5'
 
 interface MessagesResponse {
   content?: Array<{ type?: string; text?: string }>

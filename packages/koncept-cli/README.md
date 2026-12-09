@@ -72,7 +72,14 @@ npx koncepto affected --files=src/shipments.ts --for-task "Archive a refunded or
 npx koncepto affected --for-task @task.md --json   # also lists the dropped ones, counters and token usage
 ```
 
-Output is one line per surviving invariant with its concept id. Verdicts are frozen in an append-only ledger, `.koncept/cache/for-task.jsonl` (ignored by git through its own `.gitignore`), keyed by model + prompt: a re-run with the same task decides nothing again and needs no key. `ANTHROPIC_API_KEY` is only required when a verdict is missing; `--model <id>` picks the judge. Exits `1` when a surviving invariant is `high`, `0` otherwise, `2` on failure. Not combinable with `--require-ack`.
+What survives is printed as a check to run after the change, not as a rule, because a hook puts this text in front of an agent and, measured in #58, the same invariant listed as a constraint held the fix back:
+
+```
+After your change, check that these still hold (they are not a reason to skip the change):
+- order-shipments / cancelled-apart: Cancelled orders are listed separately, never merged into the next shipment.
+```
+
+When nothing survives, stdout is empty (no heading), so a hook injects nothing; the `N of M invariant(s) apply` count and the other counters go to stderr. `--json` keeps its shape. Verdicts are frozen in an append-only ledger, `.koncept/cache/for-task.jsonl` (ignored by git through its own `.gitignore`), keyed by model + prompt: a re-run with the same task decides nothing again and needs no key. `ANTHROPIC_API_KEY` is only required when a verdict is missing; `--model <id>` picks the judge. Exits `1` when a surviving invariant is `high`, `0` otherwise, `2` on failure. Not combinable with `--require-ack`.
 
 ## Companion package
 
