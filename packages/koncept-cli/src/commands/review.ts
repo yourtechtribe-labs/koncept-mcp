@@ -5,7 +5,8 @@ import {
   type Severity,
 } from '@yourtechtribe-labs/koncept-core'
 import type { CommandContext } from '../index.js'
-import { DEFAULT_MODEL, makeAnthropicLlm } from './anthropic-client.js'
+import { DEFAULT_MODEL } from './anthropic-client.js'
+import { judgeLlmOrReport } from './judge-select.js'
 import { fileDiff, resolveChangedFiles } from './git.js'
 
 interface ReviewCliOptions {
@@ -21,11 +22,8 @@ interface ReviewCliOptions {
 export async function runReview(ctx: CommandContext): Promise<number> {
   const opts = parseOptions(ctx)
 
-  const apiKey = process.env.ANTHROPIC_API_KEY
-  if (apiKey === undefined || apiKey.length === 0) {
-    process.stderr.write('koncepto review: ANTHROPIC_API_KEY is required\n')
-    return 2
-  }
+  const judge = judgeLlmOrReport('review', ctx.flags.judge, opts.model)
+  if (judge === null) return 2
 
   const filesResult = resolveChangedFiles(opts.rootDir, opts.from, opts.filesOverride)
   if (!filesResult.ok) {
@@ -47,7 +45,7 @@ export async function runReview(ctx: CommandContext): Promise<number> {
       changedFiles: filesResult.files,
       diff: (file) => fileDiff(opts.rootDir, opts.from, file),
       minSeverity: opts.minSeverity,
-      llm: makeAnthropicLlm(apiKey, opts.model),
+      llm: judge.llm,
     })
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)

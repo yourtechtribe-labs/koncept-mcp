@@ -37,8 +37,8 @@ export function makeAnthropicLlm(
 
 export interface JudgeReply {
   text: string
-  /** From the API's own `usage` (measured, not estimated). */
-  usage: { input_tokens: number; output_tokens: number }
+  /** From the provider's own `usage` (measured, not estimated); null when it gave none. */
+  usage: { input_tokens: number; output_tokens: number } | null
   /** Wall time of the request, retries included. */
   latency_ms: number
 }
@@ -60,10 +60,11 @@ export function makeAnthropicJudge(
     const res = await postWithRetry(apiKey(), model, prompt, extra)
     const json = (await res.json()) as MessagesResponse
     const latency_ms = Math.round(performance.now() - started)
-    const usage = {
-      input_tokens: json.usage?.input_tokens ?? 0,
-      output_tokens: json.usage?.output_tokens ?? 0,
-    }
+    const u = json.usage
+    const usage =
+      typeof u?.input_tokens === 'number' && typeof u.output_tokens === 'number'
+        ? { input_tokens: u.input_tokens, output_tokens: u.output_tokens }
+        : null
     return { text: textOf(json), usage, latency_ms }
   }
 }

@@ -3,7 +3,12 @@ import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 import { runAffected } from '../src/commands/affected.js'
+import { claudeCodeDeps } from '../src/commands/claude-code-client.js'
+
+const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
+const realFind = claudeCodeDeps.find
 
 const TASK = 'Archive a fully refunded order instead of keeping it in the active list.'
 const APPLIES = {
@@ -81,6 +86,7 @@ last_updated: 2026-05-03
     stderr = ''
     bodies = []
     process.env.ANTHROPIC_API_KEY = 'sk-test'
+    claudeCodeDeps.find = () => null // never the real claude in a unit test
     outSpy = vi.spyOn(process.stdout, 'write').mockImplementation((c) => {
       stdout += typeof c === 'string' ? c : c.toString()
       return true
@@ -96,7 +102,136 @@ last_updated: 2026-05-03
     errSpy.mockRestore()
     vi.unstubAllGlobals()
     delete process.env.ANTHROPIC_API_KEY
+    delete process.env.FAKE_CLAUDE_REPLY
+    delete process.env.FAKE_CLAUDE_CALLS
+    claudeCodeDeps.find = realFind
     await rm(tmp, { recursive: true, force: true })
+  })
+
+  /** Fake `claude` as a real child; its batch reply answers ids 1 and 2. */
+  function useFakeClaude(verdicts: Array<Record<string, unknown>>): () => Promise<number> {
+    claudeCodeDeps.find = () => ({ command: process.execPath, prefixArgs: [FAKE_CLAUDE] })
+    process.env.FAKE_CLAUDE_REPLY = JSON.stringify({ verdicts })
+    const calls = join(tmp, 'claude-calls.log')
+    process.env.FAKE_CLAUDE_CALLS = calls
+    return async () =>
+      existsSync(calls) ? (await readFile(calls, 'utf-8')).trim().split('\n').length : 0
+  }
+
+  async function ledger(): Promise<Array<Record<string, unknown>>> {
+    return (await readFile(join(tmp, '.koncept/cache/for-task.jsonl'), 'utf-8'))
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as Record<string, unknown>)
+  }
+
+  describe('--judge claude-code', () => {
+    it('judges every candidate of the task in one claude call', async () => {
+      await writeConcept()
+      const calls = useFakeClaude([
+        { id: '1', ...APPLIES },
+        { id: '2', ...FOREIGN },
+      ])
+      const code = await run({ 'for-task': TASK, judge: 'claude-code', json: true })
+      expect(code).toBe(1)
+      expect(await calls()).toBe(1)
+      const out = JSON.parse(stdout)
+      expect(out.judge).toBe('claude-code')
+      expect(out.kept.map((k: { invariant_id: string }) => k.invariant_id)).toEqual(['cancelled-apart'])
+      expect(out.usage).toMatchObject({ calls: 1, input_tokens: 1203, output_tokens: 60 })
+      expect(bodies).toHaveLength(0) // the API was never called
+    })
+
+    it('tumbles an invented quote in the one-call path', async () => {
+      await writeConcept()
+      useFakeClaude([
+        { id: '1', ...APPLIES, task_quote: 'keep every order active' },
+        { id: '2', ...FOREIGN },
+      ])
+      await run({ 'for-task': TASK, judge: 'claude-code', json: true })
+      const out = JSON.parse(stdout)
+      expect(out.kept).toHaveLength(0)
+      expect(out.counters.unverified).toBe(1)
+    })
+
+    it('records the call once in the ledger and points each verdict at it', async () => {
+      await writeConcept()
+      useFakeClaude([
+        { id: '1', ...APPLIES },
+        { id: '2', ...FOREIGN },
+      ])
+      await run({ 'for-task': TASK, judge: 'claude-code' })
+      const lines = await ledger()
+      const callLines = lines.filter((l) => l.type === 'call')
+      const verdicts = lines.filter((l) => l.verdict !== undefined)
+      expect(callLines).toHaveLength(1)
+      expect(callLines[0]).toMatchObject({ provider: 'claude-code', usage: { input_tokens: 1203 } })
+      expect(verdicts).toHaveLength(2)
+      expect(verdicts.every((v) => v.call_id === callLines[0].call_id)).toBe(true)
+      expect(verdicts.every((v) => v.provider === 'claude-code')).toBe(true)
+    })
+
+    it('keys the cache by provider: an API verdict is not reused by --judge claude-code', async () => {
+      await writeConcept()
+      stubJudge({ 'Cancelled orders': APPLIES })
+      await run({ 'for-task': TASK, judge: 'api' })
+      expect(bodies).toHaveLength(2)
+      const calls = useFakeClaude([
+        { id: '1', ...APPLIES },
+        { id: '2', ...FOREIGN },
+      ])
+      await run({ 'for-task': TASK, judge: 'claude-code' })
+      expect(await calls()).toBe(1)
+    })
+
+    it('auto reuses a frozen verdict from either provider and starts nothing', async () => {
+      await writeConcept()
+      const calls = useFakeClaude([
+        { id: '1', ...APPLIES },
+        { id: '2', ...FOREIGN },
+      ])
+      await run({ 'for-task': TASK, judge: 'claude-code' })
+      expect(await calls()).toBe(1)
+      stdout = ''
+      // auto with a key would pick the API; the claude-code verdicts still count.
+      stubJudge({})
+      const code = await run({ 'for-task': TASK })
+      expect(await calls()).toBe(1)
+      expect(bodies).toHaveLength(0)
+      expect(code).toBe(1)
+    })
+
+    it('auto without a key uses claude when it is on PATH', async () => {
+      await writeConcept()
+      delete process.env.ANTHROPIC_API_KEY
+      const calls = useFakeClaude([
+        { id: '1', ...APPLIES },
+        { id: '2', ...FOREIGN },
+      ])
+      expect(await run({ 'for-task': TASK })).toBe(1)
+      expect(await calls()).toBe(1)
+    })
+
+    it('exits 2 when the claude process fails, and lists nothing', async () => {
+      await writeConcept()
+      useFakeClaude([])
+      process.env.FAKE_CLAUDE_MODE = 'fail'
+      try {
+        expect(await run({ 'for-task': TASK, judge: 'claude-code' })).toBe(2)
+      } finally {
+        delete process.env.FAKE_CLAUDE_MODE
+      }
+      expect(stdout).toBe('')
+      expect(stderr).toContain('not logged in')
+    })
+  })
+
+  it('exits 2 when neither a key nor claude is available, naming both ways out', async () => {
+    await writeConcept()
+    delete process.env.ANTHROPIC_API_KEY
+    expect(await run({ 'for-task': TASK })).toBe(2)
+    expect(stderr).toContain('ANTHROPIC_API_KEY')
+    expect(stderr).toContain('--judge claude-code')
   })
 
   it('shows what survives as a check to run after the change, not as a rule', async () => {
@@ -154,6 +289,7 @@ last_updated: 2026-05-03
       'changed_files',
       'task_sha256',
       'model',
+      'judge',
       'prompt_version',
       'kept',
       'dropped',
