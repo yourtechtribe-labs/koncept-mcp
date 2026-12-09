@@ -79,7 +79,23 @@ After your change, check that these still hold (they are not a reason to skip th
 - order-shipments / cancelled-apart: Cancelled orders are listed separately, never merged into the next shipment.
 ```
 
-When nothing survives, stdout is empty (no heading), so a hook injects nothing; the `N of M invariant(s) apply` count and the other counters go to stderr. `--json` keeps its shape. Verdicts are frozen in an append-only ledger, `.koncept/cache/for-task.jsonl` (ignored by git through its own `.gitignore`), keyed by model + prompt: a re-run with the same task decides nothing again and needs no key. `ANTHROPIC_API_KEY` is only required when a verdict is missing; `--model <id>` picks the judge. Exits `1` when a surviving invariant is `high`, `0` otherwise, `2` on failure. Not combinable with `--require-ack`.
+When nothing survives, stdout is empty (no heading), so a hook injects nothing; the `N of M invariant(s) apply` count and the other counters go to stderr. `--json` has the same keys as before plus `judge` (who judged this run's misses, `null` when all came from the cache). Verdicts are frozen in an append-only ledger, `.koncept/cache/for-task.jsonl` (ignored by git through its own `.gitignore`), keyed by judge provider + model + prompt: a re-run with the same task decides nothing again and needs no key. A judge is only needed when a verdict is missing (see [Choosing the judge](#choosing-the-judge)); `--model <id>` picks the model. Exits `1` when a surviving invariant is `high`, `0` otherwise, `2` on failure. Not combinable with `--require-ack`.
+
+### Choosing the judge
+
+`affected --for-task`, `review` and `lint-naming` ask an LLM. `--judge` says which way:
+
+| `--judge` | What runs | Needs |
+|---|---|---|
+| `auto` (default) | `api` if `ANTHROPIC_API_KEY` is set, else `claude-code` if `claude` is on `PATH`, else exit `2` naming both ways out | either |
+| `api` | Anthropic Messages API, one call per invariant | `ANTHROPIC_API_KEY` |
+| `claude-code` | `claude -p` ([Claude Code](https://code.claude.com/docs/en/headless) headless), paid by your Claude Code plan: no API key | `claude` on `PATH`, logged in |
+
+```bash
+npx koncepto affected --for-task @task.md --judge claude-code
+```
+
+With `claude-code`, the judge runs with no tools (it can read and edit nothing), no saved session, no settings or hooks and no MCP servers. `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are removed from its environment, because with them Claude Code would bill the API instead of your plan. It also gets its own short system prompt and runs from the OS temp directory, so neither Claude Code's coding-agent prompt nor your repo's `CLAUDE.md` reaches it. Each `claude -p` start costs a few seconds, so `--for-task` runs the per-invariant calls in parallel (up to 8 at once): the question is the same `for-task-v1` as through the API, one invariant per call. `review` and `lint-naming` make one call per item. Token usage is the one Claude Code reports (input includes cache reads and writes); when it reports none, `null` is shown, never an estimate. In `--json`, `usage.latency_ms` is the sum over calls, so with parallel calls it is more than the wall time. Verdicts of the two providers are cached under different keys and never mixed; with `auto`, a verdict frozen by either one is reused. On Windows the native `claude.exe` is needed (a `.cmd` shim is refused).
 
 ## Companion package
 

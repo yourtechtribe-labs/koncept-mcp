@@ -7,6 +7,7 @@ import type { CommandContext } from '../index.js'
 import { gatherAcks } from './acks.js'
 import { DEFAULT_MODEL } from './anthropic-client.js'
 import { resolveTaskText, runForTask } from './for-task.js'
+import { parseJudgeFlag } from './judge-select.js'
 import { resolveChangedFiles } from './git.js'
 
 export interface AffectedOptions {
@@ -82,10 +83,16 @@ async function runAffectedForTask(
     process.stderr.write(`koncepto affected: warning: parse error in ${e.filePath}: ${e.message}\n`)
   }
   const model = typeof ctx.flags.model === 'string' ? ctx.flags.model : DEFAULT_MODEL
+  const judge = parseJudgeFlag(ctx.flags.judge)
+  if (!judge.ok) {
+    process.stderr.write(`koncepto affected: ${judge.error}\n`)
+    return 2
+  }
   return runForTask(computeAffected(loaded.concepts, files), {
     rootDir: opts.rootDir,
     taskText: task.text,
     model,
+    judge: judge.choice,
     json: opts.json,
   })
 }

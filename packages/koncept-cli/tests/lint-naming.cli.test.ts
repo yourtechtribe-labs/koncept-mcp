@@ -3,7 +3,12 @@ import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { runLintNaming } from '../src/commands/lint-naming.js'
+import { claudeCodeDeps } from '../src/commands/claude-code-client.js'
+
+const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
+const realFind = claudeCodeDeps.find
 
 function git(cwd: string, args: string[]): void {
   const r = spawnSync('git', args, { cwd, encoding: 'utf-8' })
@@ -62,6 +67,7 @@ last_updated: 2026-06-28
 
   beforeEach(async () => {
     tmp = await mkdtemp(join(tmpdir(), 'koncepto-lint-'))
+    claudeCodeDeps.find = () => null // never the real claude in a unit test
     stdout = ''
     stderr = ''
     outSpy = vi.spyOn(process.stdout, 'write').mockImplementation((c) => {
@@ -79,7 +85,24 @@ last_updated: 2026-06-28
     errSpy.mockRestore()
     vi.unstubAllGlobals()
     delete process.env.ANTHROPIC_API_KEY
+    delete process.env.FAKE_CLAUDE_REPLY
+    claudeCodeDeps.find = realFind
     await rm(tmp, { recursive: true, force: true })
+  })
+
+  it('--judge claude-code judges with Claude Code even when a key is set', async () => {
+    process.env.ANTHROPIC_API_KEY = 'sk-test'
+    await initRepoAddingAlias('maturity_date = 1')
+    stubLlm({ throw: true }) // the API path must not be taken
+    claudeCodeDeps.find = () => ({ command: process.execPath, prefixArgs: [FAKE_CLAUDE] })
+    process.env.FAKE_CLAUDE_REPLY = JSON.stringify({ violation: true, reason: 'real' })
+    const code = await runLintNaming({
+      rootDir: tmp,
+      positional: [],
+      flags: { from: 'HEAD~1', judge: 'claude-code' },
+    })
+    expect(code).toBe(0)
+    expect(stdout).toContain('1 violation')
   })
 
   it('exits 0 with "0 candidates" when the diff has no forbidden alias (no key needed)', async () => {

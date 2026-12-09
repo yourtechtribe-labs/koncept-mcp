@@ -31,19 +31,26 @@ Usage:
        [--ack=c:i,c2:i2]                   (acknowledge invariants; supplements commit trailers)
        [--for-task <text|@file>]           (only the invariants that apply to this task: an
                                            LLM judges each, quotes verified, verdicts cached in
-                                           .koncept/cache/; ANTHROPIC_API_KEY on a cache miss)
+                                           .koncept/cache/; a judge only on a cache miss)
        [--model <id>]                      (judge model for --for-task)
+       [--judge api|claude-code|auto]      (who judges; see Judge below)
   koncepto check                      Execute invariant.check payloads (grep + command)
        [--id <concept-id>]                 (filter to one concept)
        [--json]                            (machine-readable output)
   koncepto review [--from <ref>]      LLM review of touched advisory invariants
-       [--files=a,b,c] [--json]            (requires ANTHROPIC_API_KEY)
+       [--files=a,b,c] [--json]            (needs a judge: --judge, see below)
        [--severity high|medium|low]        (min severity to review; default medium)
        [--strict] [--model <id>]           (--strict: exit 1 on any 'violated')
   koncepto lint-naming [--from <ref>] Flag NEW uses of a concept's forbidden
        [--files=a,b,c] [--json]            naming aliases in a diff (DR-1).
-       [--strict] [--model <id>]           Pre-filter + LLM-judge (ANTHROPIC_API_KEY);
+       [--strict] [--model <id>]           Pre-filter + LLM-judge (--judge);
                                            advisory, --strict exits 1 on a violation.
+
+Judge (--for-task, review, lint-naming):
+  --judge auto (default)              API if ANTHROPIC_API_KEY is set, else Claude Code if
+                                      \`claude\` is on PATH, else exit 2
+  --judge api                         Anthropic API (ANTHROPIC_API_KEY)
+  --judge claude-code                 \`claude -p\`, paid by the Claude Code plan (no key)
 
 Flags:
   --help, --version

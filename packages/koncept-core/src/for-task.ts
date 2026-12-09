@@ -17,13 +17,15 @@ import {
   type ForTaskOutcome,
   type TaskVerdict,
 } from './for-task-verdict.js'
+import { count, emptyResult, record } from './for-task-tally.js'
 
 /** Bump when the prompt changes: it is part of every cache key. */
 export const FOR_TASK_PROMPT_VERSION = 'for-task-v1'
 
 export interface JudgeCall {
   text: string
-  usage: { input_tokens: number; output_tokens: number }
+  /** Measured by the provider; null when it did not report usage (never estimated). */
+  usage: { input_tokens: number; output_tokens: number } | null
   latency_ms: number
 }
 
@@ -35,6 +37,8 @@ export interface ForTaskOptions {
   keyFor: (prompt: string) => string
   /** Called with each valid verdict as soon as it is decided, so a later judge failure loses none. */
   onFresh?: (fresh: FreshVerdict) => void
+  /** Judge calls in flight at once (default 1, one after another). */
+  concurrency?: number
 }
 
 export interface JudgedInvariant extends AffectedInvariant {
@@ -70,7 +74,13 @@ export interface ForTaskResult {
   kept: JudgedInvariant[]
   dropped: JudgedInvariant[]
   counters: ForTaskCounters
-  usage: { calls: number; input_tokens: number; output_tokens: number; latency_ms: number }
+  /** Token totals are null as soon as one call of the run did not report usage. */
+  usage: {
+    calls: number
+    input_tokens: number | null
+    output_tokens: number | null
+    latency_ms: number
+  }
   /** Valid verdicts decided in this run, for the CLI to append to the ledger. */
   fresh: FreshVerdict[]
 }
@@ -97,21 +107,39 @@ export function buildForTaskPrompt(inv: AffectedInvariant, taskText: string): st
  * One judge call per candidate invariant, except those already decided (cache
  * hit). Judge errors propagate tagged `concept:invariant` (the CLI exits 2);
  * unparseable replies are `invalid` and are not returned as fresh.
+ *
+ * Up to `opts.concurrency` calls run at once (default 1). Each call asks the
+ * same for-task-v1 question about one invariant, so running them together
+ * changes the wall time and nothing else; results keep the report's order.
  */
 export async function filterForTask(
   report: AffectedReport,
   opts: ForTaskOptions,
 ): Promise<ForTaskResult> {
   const result = emptyResult()
-  for (const concept of report.concepts) {
-    for (const inv of concept.invariants) {
-      const judged = await judgeOne(inv, opts, result)
-      count(result, judged)
-      if (judged.outcome === 'kept') result.kept.push(judged)
-      else result.dropped.push(judged)
-    }
+  const invs = report.concepts.flatMap((c) => c.invariants)
+  const judged = await mapLimited(invs, opts.concurrency ?? 1, (inv) => judgeOne(inv, opts, result))
+  for (const j of judged) {
+    count(result, j)
+    if (j.outcome === 'kept') result.kept.push(j)
+    else result.dropped.push(j)
   }
   return result
+}
+
+/** `fn` over `items`, at most `limit` at a time, results in input order. First failure rejects. */
+async function mapLimited<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i])
+    }
+  }
+  const n = Math.max(1, Math.min(Math.floor(limit), items.length))
+  await Promise.all(Array.from({ length: n }, worker))
+  return out
 }
 
 async function judgeOne(
@@ -144,41 +172,5 @@ async function callJudge(inv: AffectedInvariant, opts: ForTaskOptions): Promise<
     throw new Error(`for-task judge failed for ${inv.concept_id}:${inv.invariant_id}: ${detail}`, {
       cause: err,
     })
-  }
-}
-
-function record(usage: ForTaskResult['usage'], call: JudgeCall): void {
-  usage.calls++
-  usage.input_tokens += call.usage.input_tokens
-  usage.output_tokens += call.usage.output_tokens
-  usage.latency_ms += call.latency_ms
-}
-
-function count(result: ForTaskResult, j: JudgedInvariant): void {
-  const c = result.counters
-  c.candidates++
-  c[j.outcome]++
-  if (j.cached) c.cached++
-  else c.judged++
-  if (j.outcome === 'not_applicable' && !j.quotes_verified) c.no_unverified++
-}
-
-function emptyResult(): ForTaskResult {
-  return {
-    kept: [],
-    dropped: [],
-    counters: {
-      candidates: 0,
-      kept: 0,
-      not_applicable: 0,
-      no_unverified: 0,
-      abstained: 0,
-      unverified: 0,
-      invalid: 0,
-      cached: 0,
-      judged: 0,
-    },
-    usage: { calls: 0, input_tokens: 0, output_tokens: 0, latency_ms: 0 },
-    fresh: [],
   }
 }

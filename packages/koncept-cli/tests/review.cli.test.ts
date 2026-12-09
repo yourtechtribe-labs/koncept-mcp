@@ -3,7 +3,12 @@ import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { runReview } from '../src/commands/review.js'
+import { claudeCodeDeps } from '../src/commands/claude-code-client.js'
+
+const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
+const realFind = claudeCodeDeps.find
 
 function git(cwd: string, args: string[]): void {
   const r = spawnSync('git', args, { cwd, encoding: 'utf-8' })
@@ -66,6 +71,7 @@ last_updated: 2026-05-03
 
   beforeEach(async () => {
     tmp = await mkdtemp(join(tmpdir(), 'koncepto-review-'))
+    claudeCodeDeps.find = () => null // never the real claude in a unit test
     stdout = ''
     stderr = ''
     outSpy = vi.spyOn(process.stdout, 'write').mockImplementation((c) => {
@@ -83,7 +89,30 @@ last_updated: 2026-05-03
     errSpy.mockRestore()
     vi.unstubAllGlobals()
     delete process.env.ANTHROPIC_API_KEY
+    delete process.env.FAKE_CLAUDE_REPLY
+    claudeCodeDeps.find = realFind
     await rm(tmp, { recursive: true, force: true })
+  })
+
+  it('without a key, judges through Claude Code when claude is on PATH (auto)', async () => {
+    delete process.env.ANTHROPIC_API_KEY
+    await initRepoWithAdvisoryHigh()
+    claudeCodeDeps.find = () => ({ command: process.execPath, prefixArgs: [FAKE_CLAUDE] })
+    process.env.FAKE_CLAUDE_REPLY = JSON.stringify({ verdict: 'holds', rationale: 'fine' })
+    const code = await runReview({ rootDir: tmp, positional: [], flags: { from: 'HEAD~1' } })
+    expect(code).toBe(0)
+    expect(stdout).toContain('1 holds')
+  })
+
+  it('exits 2 on an unknown --judge', async () => {
+    await initRepoWithAdvisoryHigh()
+    const code = await runReview({
+      rootDir: tmp,
+      positional: [],
+      flags: { from: 'HEAD~1', judge: 'gpt' },
+    })
+    expect(code).toBe(2)
+    expect(stderr).toContain('--judge must be one of')
   })
 
   it('exits 2 when ANTHROPIC_API_KEY is unset', async () => {

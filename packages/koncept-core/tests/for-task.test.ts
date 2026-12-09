@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { createHash } from 'node:crypto'
 import { computeAffected } from '../src/affected.js'
 import {
   classifyVerdict,
@@ -146,6 +147,61 @@ describe('filterForTask', () => {
     const r = await filterForTask(report, { taskText: TASK, judge, cached: () => undefined, keyFor: (p) => p })
     expect(r.counters.invalid).toBe(1)
     expect(r.fresh.map((f) => f.invariant_id)).toEqual(['shipments-sorted'])
+  })
+
+  it('keeps the for-task-v1 prompt byte for byte (hash taken from main, 865b351)', () => {
+    const p = buildForTaskPrompt(
+      {
+        concept_id: 'order-shipments',
+        concept_name: 'Order shipments',
+        invariant_id: 'x',
+        description: 'Cancelled orders are listed separately.',
+        severity: 'high',
+      } as never,
+      'Archive a refunded order.',
+    )
+    expect(createHash('sha256').update(p).digest('hex')).toBe(
+      '12e5430680834563a3271abc9da2af6d18eac83979b54a87a958d30d7bc92fb5',
+    )
+  })
+
+  it('with concurrency, runs the calls at the same time and keeps the report order', async () => {
+    let inFlight = 0
+    let peak = 0
+    const judge = async (prompt: string): Promise<JudgeCall> => {
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      // The first invariant answers last: order must still follow the report.
+      await new Promise((r) => setTimeout(r, prompt.includes('Cancelled orders') ? 30 : 5))
+      inFlight--
+      const text = JSON.stringify(verdict({ applies: 'no' }))
+      return { text, usage: { input_tokens: 100, output_tokens: 20 }, latency_ms: 5 }
+    }
+    const r = await filterForTask(report, {
+      taskText: TASK,
+      judge,
+      cached: () => undefined,
+      keyFor: (p) => p,
+      concurrency: 4,
+    })
+    expect(peak).toBe(2)
+    expect(r.dropped.map((d) => d.invariant_id)).toEqual(['cancelled-apart', 'shipments-sorted'])
+    expect(r.usage).toMatchObject({ calls: 2, input_tokens: 200 })
+  })
+
+  it('without concurrency, never has two calls in flight', async () => {
+    let inFlight = 0
+    let peak = 0
+    const judge = async (): Promise<JudgeCall> => {
+      inFlight++
+      peak = Math.max(peak, inFlight)
+      await new Promise((r) => setTimeout(r, 5))
+      inFlight--
+      return { text: JSON.stringify(verdict()), usage: null, latency_ms: 5 }
+    }
+    const r = await filterForTask(report, { taskText: TASK, judge, cached: () => undefined, keyFor: (p) => p })
+    expect(peak).toBe(1)
+    expect(r.usage).toEqual({ calls: 2, input_tokens: null, output_tokens: null, latency_ms: 10 })
   })
 
   it('propagates a judge failure tagged with concept:invariant', async () => {

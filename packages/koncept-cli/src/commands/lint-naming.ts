@@ -2,7 +2,7 @@
  * `koncepto lint-naming` — headless/CI surface of K4 (DESIGN §4-E).
  *
  * Deterministic pre-filter (collectNamingCandidates over the diff's ADDED
- * lines) → LLM-judge via the Anthropic seam (key) → advisory by default;
+ * lines) → LLM-judge (--judge: API key or Claude Code) → advisory by default;
  * `--strict` gates on a real violation. Inside an AI agent you DON'T use this
  * command: the MCP tool `koncept_lint_naming` returns the candidates and the
  * agent judges them with its own LLM (no key).
@@ -17,7 +17,8 @@ import {
   type ScannedFile,
 } from '@yourtechtribe-labs/koncept-core'
 import type { CommandContext } from '../index.js'
-import { DEFAULT_MODEL, makeAnthropicLlm } from './anthropic-client.js'
+import { DEFAULT_MODEL } from './anthropic-client.js'
+import { judgeLlmOrReport } from './judge-select.js'
 import { fileDiff, resolveChangedFiles } from './git.js'
 
 interface LintCliOptions {
@@ -71,18 +72,13 @@ export async function runLintNaming(ctx: CommandContext): Promise<number> {
     return 0
   }
 
-  const apiKey = process.env.ANTHROPIC_API_KEY
-  if (apiKey === undefined || apiKey.length === 0) {
-    process.stderr.write(
-      'koncepto lint-naming: ANTHROPIC_API_KEY is required to judge candidates ' +
-        '(or use the koncept_lint_naming MCP tool inside an AI agent)\n',
-    )
-    return 2
-  }
+  // Inside an AI agent, the koncept_lint_naming MCP tool needs no judge at all.
+  const judge = judgeLlmOrReport('lint-naming', ctx.flags.judge, opts.model)
+  if (judge === null) return 2
 
   let findings: LintFinding[]
   try {
-    findings = await judgeCandidates(candidates, makeAnthropicLlm(apiKey, opts.model))
+    findings = await judgeCandidates(candidates, judge.llm)
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
     process.stderr.write(`koncepto lint-naming: ${detail}\n`)
