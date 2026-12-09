@@ -10,6 +10,7 @@
  */
 
 import { spawn } from 'node:child_process'
+import { tmpdir } from 'node:os'
 import { childEnv, findOnPath } from './claude-bin.js'
 import type { JudgeReply } from './anthropic-client.js'
 
@@ -28,9 +29,19 @@ export const claudeCodeDeps: { find: () => ClaudeCommand | null; timeoutMs: numb
   timeoutMs: 180_000,
 }
 
+/**
+ * Replaces Claude Code's coding-agent system prompt: the judge decides from the
+ * prompt's texts only. Measured (2026-12-09, trivial prompt): 4,118 input tokens
+ * from the repo cwd with the default prompt, 1,127 with this one from a neutral
+ * cwd (the child also runs in os.tmpdir(), so no repo CLAUDE.md or git context).
+ */
+export const JUDGE_SYSTEM_PROMPT =
+  'You are a judge. Decide only from the texts given in the prompt and reply in the format it asks for.'
+
 export function claudeArgs(model: string, schema?: Readonly<Record<string, unknown>>): string[] {
   const args = ['-p', '--output-format', 'json', '--model', model, '--tools', '']
   args.push('--no-session-persistence', '--strict-mcp-config', '--setting-sources', '')
+  args.push('--system-prompt', JUDGE_SYSTEM_PROMPT)
   if (schema !== undefined) args.push('--json-schema', JSON.stringify(schema))
   return args
 }
@@ -128,6 +139,7 @@ function exec(
   return new Promise((resolve, reject) => {
     const child = spawn(cmd.command, args, {
       env: childEnv(process.env),
+      cwd: tmpdir(),
       stdio: 'pipe',
       windowsHide: true,
     })

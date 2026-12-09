@@ -99,6 +99,7 @@ describe('claudeArgs', () => {
     expect(args[args.indexOf('--model') + 1]).toBe('claude-sonnet-5-5')
     expect(JSON.parse(args[args.indexOf('--json-schema') + 1])).toEqual(SCHEMA)
     expect(args).toContain('--strict-mcp-config')
+    expect(args[args.indexOf('--system-prompt') + 1]).toMatch(/^You are a judge\./)
     expect(args).not.toContain('--bare')
   })
   it('leaves --json-schema out when there is no schema', () => {
