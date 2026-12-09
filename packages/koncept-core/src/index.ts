@@ -123,19 +123,7 @@ export {
   quoteIn,
 } from './for-task-verdict.js'
 export type { Applies, Classification, ForTaskOutcome, TaskVerdict } from './for-task-verdict.js'
-export {
-  FOR_TASK_INSTRUCTIONS,
-  FOR_TASK_PROMPT_VERSION,
-  buildForTaskPrompt,
-  filterForTask,
-} from './for-task.js'
-export {
-  FOR_TASK_BATCH_PROMPT_VERSION,
-  TASK_BATCH_VERDICT_SCHEMA,
-  buildForTaskBatchPrompt,
-  filterForTaskBatch,
-  parseBatchVerdicts,
-} from './for-task-batch.js'
+export { FOR_TASK_PROMPT_VERSION, buildForTaskPrompt, filterForTask } from './for-task.js'
 export type {
   ForTaskCounters,
   ForTaskOptions,

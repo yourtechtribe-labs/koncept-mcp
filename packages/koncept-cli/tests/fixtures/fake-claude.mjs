@@ -40,7 +40,12 @@ process.stdin.on('end', () => {
     process.stdout.write(JSON.stringify({ type: 'result', is_error: true, result: 'rate limited' }))
     process.exit(0)
   }
-  const reply = JSON.parse(process.env.FAKE_CLAUDE_REPLY ?? '{"verdicts":[]}')
+  // FAKE_CLAUDE_REPLY_BY_NEEDLE: {"<text in the prompt>": reply, "*": default}.
+  const byNeedle = JSON.parse(process.env.FAKE_CLAUDE_REPLY_BY_NEEDLE ?? 'null')
+  const hit = byNeedle && Object.keys(byNeedle).find((n) => n !== '*' && prompt.includes(n))
+  const reply = byNeedle
+    ? byNeedle[hit ?? '*']
+    : JSON.parse(process.env.FAKE_CLAUDE_REPLY ?? '{}')
   const out = { type: 'result', subtype: 'success', is_error: false, result: JSON.stringify(reply) }
   if (mode !== 'no-structured') out.structured_output = reply
   if (mode !== 'no-usage') {

@@ -1,6 +1,6 @@
 /**
- * Counters and usage totals of a for-task run, shared by the per-invariant path
- * (for-task.ts) and the one-call batch path (for-task-batch.ts). Pure.
+ * Counters and usage totals of a for-task run (for-task.ts), kept apart so that
+ * file stays under the size limit. Pure.
  */
 
 import type { ForTaskResult, JudgeCall, JudgedInvariant } from './for-task.js'

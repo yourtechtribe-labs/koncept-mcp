@@ -4,20 +4,25 @@
  * Anthropic API, and keep the append-only ledger that doubles as the verdict
  * cache (first entry per key wins: a re-run never re-decides).
  *
- * `--judge` picks who decides: the API (one call per invariant) or Claude Code
- * (`claude -p`, one call per task for all its cache misses: each process has a
- * start-up cost). The ledger lives in for-task-ledger.ts.
+ * `--judge` picks who decides: the API or Claude Code (`claude -p`). Both ask
+ * the same for-task-v1 question, one call per invariant. A `claude -p` process
+ * takes seconds to start, so with Claude Code the calls run in parallel
+ * (CLAUDE_CODE_CONCURRENCY at a time). The ledger lives in for-task-ledger.ts.
+ *
+ * Why not one call for all the invariants of a task: measured (2026-12-09, 9
+ * invariants, 2 tasks) it was as fast as the parallel calls but did not give
+ * the same verdicts as asking one invariant at a time (on one task it kept 4
+ * invariants where the per-invariant judge kept 5-6, sharing only 2). The
+ * parallel calls gave the per-invariant verdicts in the same wall time.
  */
 
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import {
   FOR_TASK_PROMPT_VERSION,
-  TASK_BATCH_VERDICT_SCHEMA,
   TASK_VERDICT_SCHEMA,
   buildForTaskPrompt,
   filterForTask,
-  filterForTaskBatch,
   type AffectedReport,
   type ForTaskOptions,
   type ForTaskResult,
@@ -33,6 +38,14 @@ import {
   type JudgeChoice,
   type JudgeProvider,
 } from './judge-select.js'
+
+/**
+ * `claude -p` processes judging at once. Measured with 9 at once: 6.5-8.4 s
+ * wall, against 33-50 s one after another. Each one is a whole Claude Code
+ * process, so the cap keeps a task with dozens of invariants from starting
+ * dozens of them.
+ */
+export const CLAUDE_CODE_CONCURRENCY = 8
 
 export interface ForTaskRun {
   rootDir: string
@@ -128,8 +141,8 @@ function judge(
     }),
   }
   if (provider === 'claude-code') {
-    const batch = makeClaudeCodeJudge(run.model, TASK_BATCH_VERDICT_SCHEMA)
-    return filterForTaskBatch(report, { ...opts, judge: batch })
+    const judge = makeClaudeCodeJudge(run.model, TASK_VERDICT_SCHEMA)
+    return filterForTask(report, { ...opts, judge, concurrency: CLAUDE_CODE_CONCURRENCY })
   }
   const apiKey = (): string => {
     const key = apiKeyFromEnv()

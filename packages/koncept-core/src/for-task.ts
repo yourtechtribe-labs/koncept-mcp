@@ -37,6 +37,8 @@ export interface ForTaskOptions {
   keyFor: (prompt: string) => string
   /** Called with each valid verdict as soon as it is decided, so a later judge failure loses none. */
   onFresh?: (fresh: FreshVerdict) => void
+  /** Judge calls in flight at once (default 1, one after another). */
+  concurrency?: number
 }
 
 export interface JudgedInvariant extends AffectedInvariant {
@@ -83,23 +85,15 @@ export interface ForTaskResult {
   fresh: FreshVerdict[]
 }
 
-/**
- * The judging instructions of for-task-v1, shared verbatim by the one-call
- * batch envelope (for-task-batch.ts) so both ask the same question.
- */
-export const FOR_TASK_INSTRUCTIONS: readonly string[] = [
-  'A developer is about to make the change described in TASK. The files it touches take part',
-  'in a documented concept, which states the INVARIANT below. Decide whether the invariant',
-  'constrains THIS change: would someone making it need to respect or check this rule?',
-  'Answer "no" when the invariant is true but about something the task does not change; an',
-  'irrelevant rule read as a constraint makes the developer refuse the requested fix.',
-  'Answer "unsure" when the texts do not let you decide.',
-]
-
 export function buildForTaskPrompt(inv: AffectedInvariant, taskText: string): string {
   return [
     `[${FOR_TASK_PROMPT_VERSION}]`,
-    ...FOR_TASK_INSTRUCTIONS,
+    'A developer is about to make the change described in TASK. The files it touches take part',
+    'in a documented concept, which states the INVARIANT below. Decide whether the invariant',
+    'constrains THIS change: would someone making it need to respect or check this rule?',
+    'Answer "no" when the invariant is true but about something the task does not change; an',
+    'irrelevant rule read as a constraint makes the developer refuse the requested fix.',
+    'Answer "unsure" when the texts do not let you decide.',
     `\nCONCEPT: ${inv.concept_name} (${inv.concept_id})`,
     `INVARIANT: ${inv.description}`,
     `\nTASK:\n${taskText}`,
@@ -113,21 +107,39 @@ export function buildForTaskPrompt(inv: AffectedInvariant, taskText: string): st
  * One judge call per candidate invariant, except those already decided (cache
  * hit). Judge errors propagate tagged `concept:invariant` (the CLI exits 2);
  * unparseable replies are `invalid` and are not returned as fresh.
+ *
+ * Up to `opts.concurrency` calls run at once (default 1). Each call asks the
+ * same for-task-v1 question about one invariant, so running them together
+ * changes the wall time and nothing else; results keep the report's order.
  */
 export async function filterForTask(
   report: AffectedReport,
   opts: ForTaskOptions,
 ): Promise<ForTaskResult> {
   const result = emptyResult()
-  for (const concept of report.concepts) {
-    for (const inv of concept.invariants) {
-      const judged = await judgeOne(inv, opts, result)
-      count(result, judged)
-      if (judged.outcome === 'kept') result.kept.push(judged)
-      else result.dropped.push(judged)
-    }
+  const invs = report.concepts.flatMap((c) => c.invariants)
+  const judged = await mapLimited(invs, opts.concurrency ?? 1, (inv) => judgeOne(inv, opts, result))
+  for (const j of judged) {
+    count(result, j)
+    if (j.outcome === 'kept') result.kept.push(j)
+    else result.dropped.push(j)
   }
   return result
+}
+
+/** `fn` over `items`, at most `limit` at a time, results in input order. First failure rejects. */
+async function mapLimited<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i])
+    }
+  }
+  const n = Math.max(1, Math.min(Math.floor(limit), items.length))
+  await Promise.all(Array.from({ length: n }, worker))
+  return out
 }
 
 async function judgeOne(
