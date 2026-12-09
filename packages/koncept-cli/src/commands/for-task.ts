@@ -19,6 +19,7 @@ import {
   type TaskVerdict,
 } from '@yourtechtribe-labs/koncept-core'
 import { makeAnthropicJudge } from './anthropic-client.js'
+import { renderForTaskCheck } from './for-task-render.js'
 
 export interface ForTaskRun {
   rootDir: string
@@ -140,12 +141,10 @@ function printJson(report: AffectedReport, run: ForTaskRun, result: ForTaskResul
 
 function printHuman(result: ForTaskResult): void {
   const c = result.counters
-  process.stdout.write(`${c.kept} of ${c.candidates} invariant(s) apply to the task\n`)
-  for (const k of result.kept) {
-    process.stdout.write(`  ${k.concept_id} / ${k.invariant_id} [${k.severity}]: ${k.description}\n`)
-  }
+  process.stdout.write(renderForTaskCheck(result.kept))
   process.stderr.write(
-    `koncepto affected --for-task: ${c.not_applicable} not applicable · ${c.abstained} unsure · ` +
+    `koncepto affected --for-task: ${c.kept} of ${c.candidates} invariant(s) apply to the task · ` +
+      `${c.not_applicable} not applicable · ${c.abstained} unsure · ` +
       `${c.unverified} unverified · ${c.invalid} invalid · ${c.cached} cached · ` +
       `${result.usage.calls} call(s), ${result.usage.input_tokens} in / ${result.usage.output_tokens} out tokens\n`,
   )
