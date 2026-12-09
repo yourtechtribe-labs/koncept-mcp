@@ -139,6 +139,13 @@ last_updated: 2026-05-03
     expect(stderr).toContain('0 of 2 invariant(s) apply to the task')
   })
 
+  it('judges with claude-sonnet-5-5 unless --model says otherwise', async () => {
+    await writeConcept()
+    stubJudge({})
+    await run({ 'for-task': TASK })
+    expect(bodies[0].model).toBe('claude-sonnet-5-5')
+  })
+
   it('keeps the --json shape', async () => {
     await writeConcept()
     stubJudge({ 'Cancelled orders': APPLIES })
