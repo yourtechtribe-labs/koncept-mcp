@@ -127,18 +127,29 @@ export async function filterForTask(
   return result
 }
 
-/** `fn` over `items`, at most `limit` at a time, results in input order. First failure rejects. */
+/**
+ * `fn` over `items`, at most `limit` at a time, results in input order. After a
+ * failure no new item starts, the calls already in flight are waited for (so
+ * their verdicts still reach onFresh and no judge is left running), and then
+ * the first failure rejects.
+ */
 async function mapLimited<T, R>(items: T[], limit: number, fn: (t: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length)
   let next = 0
+  let failed: { err: unknown } | null = null
   const worker = async (): Promise<void> => {
-    while (next < items.length) {
+    while (failed === null && next < items.length) {
       const i = next++
-      out[i] = await fn(items[i])
+      try {
+        out[i] = await fn(items[i])
+      } catch (err) {
+        failed ??= { err }
+      }
     }
   }
   const n = Math.max(1, Math.min(Math.floor(limit), items.length))
   await Promise.all(Array.from({ length: n }, worker))
+  if (failed !== null) throw (failed as { err: unknown }).err
   return out
 }
 
