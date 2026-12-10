@@ -204,6 +204,30 @@ describe('filterForTask', () => {
     expect(r.usage).toEqual({ calls: 2, input_tokens: null, output_tokens: null, latency_ms: 10 })
   })
 
+  it('with concurrency, a failure waits for the calls in flight and keeps their verdicts', async () => {
+    const fresh: string[] = []
+    let finished = 0
+    const judge = async (prompt: string): Promise<JudgeCall> => {
+      if (prompt.includes('Cancelled orders')) throw new Error('claude exited 1')
+      await new Promise((r) => setTimeout(r, 30))
+      finished++
+      const text = JSON.stringify(verdict({ applies: 'no' }))
+      return { text, usage: { input_tokens: 100, output_tokens: 20 }, latency_ms: 30 }
+    }
+    await expect(
+      filterForTask(report, {
+        taskText: TASK,
+        judge,
+        cached: () => undefined,
+        keyFor: (p) => p,
+        concurrency: 4,
+        onFresh: (f) => fresh.push(f.invariant_id),
+      }),
+    ).rejects.toThrow(/order-shipments:cancelled-apart.*claude exited 1/)
+    expect(finished).toBe(1)
+    expect(fresh).toEqual(['shipments-sorted'])
+  })
+
   it('propagates a judge failure tagged with concept:invariant', async () => {
     const judge = async (): Promise<JudgeCall> => {
       throw new Error('network down')
