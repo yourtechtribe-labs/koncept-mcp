@@ -77,6 +77,16 @@ function textOf(json: MessagesResponse): string {
   return text
 }
 
+/** `retry-after` in seconds → ms, capped at 30 s; 2 s when absent or unreadable. */
+export function retryAfterMs(header: string | null): number {
+  const s = header === null ? NaN : Number(header)
+  return Number.isFinite(s) && s >= 0 ? Math.min(s, 30) * 1000 : 2000
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms))
+}
+
 async function postWithRetry(
   apiKey: string,
   model: string,
@@ -93,6 +103,12 @@ async function postWithRetry(
       continue
     }
     if (res.ok) return res
+    if (res.status === 429) {
+      // Rate limit (likelier now that --for-task runs calls in parallel): wait as told, retry.
+      lastError = `Anthropic API 429: ${await safeBody(res)}`
+      await sleep(retryAfterMs(res.headers.get('retry-after')))
+      continue
+    }
     if (res.status < 500) {
       throw new Error(`Anthropic API ${res.status}: ${await safeBody(res)}`) // client error → no retry
     }

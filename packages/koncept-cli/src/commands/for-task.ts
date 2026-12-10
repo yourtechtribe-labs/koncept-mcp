@@ -5,9 +5,10 @@
  * cache (first entry per key wins: a re-run never re-decides).
  *
  * `--judge` picks who decides: the API or Claude Code (`claude -p`). Both ask
- * the same for-task-v1 question, one call per invariant. A `claude -p` process
- * takes seconds to start, so with Claude Code the calls run in parallel
- * (CLAUDE_CODE_CONCURRENCY at a time). The ledger lives in for-task-ledger.ts.
+ * the same for-task-v1 question, one call per invariant, and with both the calls
+ * run in parallel (JUDGE_CONCURRENCY at a time): a `claude -p` process takes
+ * seconds to start, and an API call takes 2-3 s. The ledger lives in
+ * for-task-ledger.ts.
  *
  * Why not one call for all the invariants of a task: measured (2026-12-09, 9
  * invariants, 2 tasks) it was as fast as the parallel calls but did not give
@@ -40,12 +41,13 @@ import {
 } from './judge-select.js'
 
 /**
- * `claude -p` processes judging at once. Measured with 9 at once: 6.5-8.4 s
- * wall, against 33-50 s one after another. Each one is a whole Claude Code
- * process, so the cap keeps a task with dozens of invariants from starting
- * dozens of them.
+ * Judge calls in flight at once, for either provider. Measured with 9
+ * invariants (2026-12-09/10): `claude -p` 6.5-9.3 s in parallel against 33-50 s
+ * one after another; the API 23-26 s one after another. With Claude Code each
+ * call is a whole process, so the cap keeps a task with dozens of invariants
+ * from starting dozens of them; with the API a 429 is waited out and retried.
  */
-export const CLAUDE_CODE_CONCURRENCY = 8
+export const JUDGE_CONCURRENCY = 8
 
 export interface ForTaskRun {
   rootDir: string
@@ -142,7 +144,7 @@ function judge(
   }
   if (provider === 'claude-code') {
     const judge = makeClaudeCodeJudge(run.model, TASK_VERDICT_SCHEMA)
-    return filterForTask(report, { ...opts, judge, concurrency: CLAUDE_CODE_CONCURRENCY })
+    return filterForTask(report, { ...opts, judge, concurrency: JUDGE_CONCURRENCY })
   }
   const apiKey = (): string => {
     const key = apiKeyFromEnv()
@@ -152,6 +154,7 @@ function judge(
   return filterForTask(report, {
     ...opts,
     judge: makeAnthropicJudge(apiKey, run.model, TASK_VERDICT_SCHEMA),
+    concurrency: JUDGE_CONCURRENCY,
   })
 }
 

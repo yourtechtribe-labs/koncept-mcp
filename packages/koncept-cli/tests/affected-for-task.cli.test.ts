@@ -207,6 +207,49 @@ last_updated: 2026-05-03
     })
   })
 
+  it('--judge api runs the per-invariant calls in parallel', async () => {
+    await writeConcept()
+    let inFlight = 0
+    let peak = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        inFlight++
+        peak = Math.max(peak, inFlight)
+        await new Promise((r) => setTimeout(r, 20))
+        inFlight--
+        const text = JSON.stringify(FOREIGN)
+        const usage = { input_tokens: 300, output_tokens: 40 }
+        return new Response(JSON.stringify({ content: [{ type: 'text', text }], usage }), {
+          status: 200,
+        })
+      }),
+    )
+    expect(await run({ 'for-task': TASK, judge: 'api' })).toBe(0)
+    expect(peak).toBe(2)
+  })
+
+  it('--judge api retries a 429 (rate limit) instead of failing the run', async () => {
+    await writeConcept()
+    let calls = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        calls++
+        if (calls === 1) {
+          return new Response('{"type":"error"}', { status: 429, headers: { 'retry-after': '0' } })
+        }
+        const text = JSON.stringify(FOREIGN)
+        const usage = { input_tokens: 300, output_tokens: 40 }
+        return new Response(JSON.stringify({ content: [{ type: 'text', text }], usage }), {
+          status: 200,
+        })
+      }),
+    )
+    expect(await run({ 'for-task': TASK, judge: 'api' })).toBe(0)
+    expect(calls).toBe(3)
+  })
+
   it('exits 2 when neither a key nor claude is available, naming both ways out', async () => {
     await writeConcept()
     delete process.env.ANTHROPIC_API_KEY
