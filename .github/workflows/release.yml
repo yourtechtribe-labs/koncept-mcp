@@ -86,6 +86,26 @@ jobs:
           node -e "const fs=require('fs');const j=JSON.parse(fs.readFileSync('server.json','utf8'));j.version=process.env.V;j.packages[0].version=process.env.V;fs.writeFileSync('server.json',JSON.stringify(j,null,2)+'\n')"
           cat server.json
 
+      # The MCP registry checks the version on npm, and npm takes ~1 min to
+      # serve a release it has just accepted: without this wait the publish
+      # below failed with "version ... was not found (status: 404)" on
+      # v0.2.0-alpha.8 and v0.2.0-alpha.9, and the job had to be re-run.
+      - name: Wait until npm serves the new version
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
+        working-directory: packages/koncept-mcp-server
+        run: |
+          NAME=$(node -p "require('./package.json').name")
+          VERSION=$(node -p "require('./package.json').version")
+          for i in $(seq 1 40); do
+            if [ "$(npm view "$NAME@$VERSION" version --prefer-online 2>/dev/null)" = "$VERSION" ]; then
+              echo "$NAME@$VERSION visible on npm after ~$((i * 15)) s"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::$NAME@$VERSION not visible on npm after 10 min"
+          exit 1
+
       - name: Publish to MCP registry (GitHub OIDC)
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)
         working-directory: packages/koncept-mcp-server
