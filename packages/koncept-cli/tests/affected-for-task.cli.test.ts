@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { runAffected } from '../src/commands/affected.js'
 import { claudeCodeDeps } from '../src/commands/claude-code-client.js'
+import { cacheKey, sha256 } from '../src/commands/for-task-ledger.js'
 
 const FAKE_CLAUDE = fileURLToPath(new URL('./fixtures/fake-claude.mjs', import.meta.url))
 const realFind = claudeCodeDeps.find
@@ -170,6 +171,23 @@ last_updated: 2026-05-03
       const calls = useFakeClaude({ 'Cancelled orders': APPLIES })
       await run({ 'for-task': TASK, judge: 'claude-code' })
       expect(await calls()).toBe(2)
+    })
+
+    it('does not reuse a verdict cached under another judge system prompt', async () => {
+      await writeConcept()
+      stubJudge({ 'Cancelled orders': APPLIES })
+      await run({ 'for-task': TASK, judge: 'api' })
+      const prompt = (bodies[0].messages as Array<{ content: string }>)[0].content
+      expect(cacheKey('api', 'claude-sonnet-5-5', prompt, 'another system prompt')).not.toBe(
+        cacheKey('api', 'claude-sonnet-5-5', prompt),
+      )
+      // Same ledger, keys as the old code wrote them (no system prompt in the key).
+      const oldKey = sha256(`api\nclaude-sonnet-5-5\n${prompt}`)
+      const old = (await ledger()).map((l) => JSON.stringify({ ...l, key: oldKey }))
+      await writeFile(join(tmp, '.koncept/cache/for-task.jsonl'), old.join('\n') + '\n')
+      bodies.length = 0
+      await run({ 'for-task': TASK, judge: 'api' })
+      expect(bodies.length).toBeGreaterThan(0)
     })
 
     it('auto reuses a frozen verdict from either provider and starts nothing', async () => {

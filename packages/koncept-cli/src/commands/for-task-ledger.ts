@@ -16,6 +16,7 @@ import {
   type FreshVerdict,
   type TaskVerdict,
 } from '@yourtechtribe-labs/koncept-core'
+import { JUDGE_SYSTEM_PROMPT } from './anthropic-client.js'
 import type { JudgeProvider } from './judge-select.js'
 
 const LEDGER_DIR = '.koncept/cache'
@@ -26,9 +27,18 @@ export function sha256(s: string): string {
   return createHash('sha256').update(s).digest('hex')
 }
 
-/** Cache key of one invariant's verdict: provider + model + prompt. */
-export function cacheKey(provider: JudgeProvider, model: string, prompt: string): string {
-  return sha256(`${provider}\n${model}\n${prompt}`)
+/**
+ * Cache key of one invariant's verdict: provider + model + judge system prompt +
+ * prompt. The system prompt is in the key because it changes verdicts: changing
+ * it invalidates the cache by itself, with no FOR_TASK_PROMPT_VERSION bump.
+ */
+export function cacheKey(
+  provider: JudgeProvider,
+  model: string,
+  prompt: string,
+  system: string = JUDGE_SYSTEM_PROMPT,
+): string {
+  return sha256(`${provider}\n${model}\n${system}\n${prompt}`)
 }
 
 /** Frozen verdicts by key. Lines that do not parse are skipped, never fatal. */
