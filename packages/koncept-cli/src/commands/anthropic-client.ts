@@ -22,7 +22,9 @@ export const DEFAULT_MODEL = 'claude-sonnet-5-5'
  * coding-agent prompt, and the API gets it too): the judge decides from the
  * prompt's texts only. Without it the API judge kept invariants that the
  * claude-code judge dropped (measured 2026-12-11, 5/5 vs 0/5 on one invariant:
- * any system prompt flips the verdict, so both sides must send the same one). Measured (2026-12-09, trivial prompt): 4,118 input tokens
+ * any system prompt flips the verdict, so both sides must send the same one).
+ *
+ * Measured (2026-12-09, trivial prompt): 4,118 input tokens
  * from the repo cwd with the default prompt, 1,127 with this one from a neutral
  * cwd (the child also runs in os.tmpdir(), so no repo CLAUDE.md or git context).
  */
