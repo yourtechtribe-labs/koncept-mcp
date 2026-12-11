@@ -1,3 +1,4 @@
+import { JUDGE_SYSTEM_PROMPT } from '../src/commands/anthropic-client.js'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtemp, rm, writeFile, mkdir, readFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -320,6 +321,13 @@ last_updated: 2026-05-03
       'counters',
       'usage',
     ])
+  })
+
+  it('sends the same system prompt as the claude-code judge (verdicts must not depend on the provider)', async () => {
+    await writeConcept()
+    stubJudge({ 'Cancelled orders': APPLIES })
+    await run({ 'for-task': TASK, json: true })
+    expect(bodies[0].system).toBe(JUDGE_SYSTEM_PROMPT)
   })
 
   it('asks for structured output and reads the measured usage', async () => {

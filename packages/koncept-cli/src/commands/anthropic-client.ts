@@ -17,6 +17,18 @@ const MAX_TOKENS = 1024
  */
 export const DEFAULT_MODEL = 'claude-sonnet-5-5'
 
+/**
+ * The judge's system prompt, sent by BOTH providers (it replaces Claude Code's
+ * coding-agent prompt, and the API gets it too): the judge decides from the
+ * prompt's texts only. Without it the API judge kept invariants that the
+ * claude-code judge dropped (measured 2026-12-11, 5/5 vs 0/5 on one invariant:
+ * any system prompt flips the verdict, so both sides must send the same one). Measured (2026-12-09, trivial prompt): 4,118 input tokens
+ * from the repo cwd with the default prompt, 1,127 with this one from a neutral
+ * cwd (the child also runs in os.tmpdir(), so no repo CLAUDE.md or git context).
+ */
+export const JUDGE_SYSTEM_PROMPT =
+  'You are a judge. Decide only from the texts given in the prompt and reply in the format it asks for.'
+
 interface MessagesResponse {
   content?: Array<{ type?: string; text?: string }>
   usage?: { input_tokens?: number; output_tokens?: number }
@@ -128,6 +140,7 @@ function post(apiKey: string, model: string, prompt: string, extra: ExtraBody): 
     body: JSON.stringify({
       model,
       max_tokens: MAX_TOKENS,
+      system: JUDGE_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: prompt }],
       ...extra,
     }),
